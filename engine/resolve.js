@@ -1,0 +1,528 @@
+// Which element did they mean?
+//
+// A spoken target ("cart count", "the pay button", "error under the email field") is matched
+// against the elements the recorder saw. Matching uses the names a developer gave the element
+// (test ids, ids, labels), the text a user sees, the section it lives in, and - when a repo has
+// been X-rayed - the component and variable names from the source code.
+//
+// The resolver never guesses silently: it returns a score, the runners-up, and whether the
+// choice was ambiguous, so the UI can ask and the report can say how the phrase was read.
+
+import { tokenize, stem, wordSimilarity, extractNumbers, soleNumber, squash } from './text.js';
+import { areSynonyms, TYPE_ROLES, KIND_ACCEPTS, ERROR_TEXT, SUCCESS_TEXT, TARGET_STOPWORDS } from './lexicon.js';
+import { isFormControl, isInteractive, isCheckable, isGeneratedId, shownText } from './describe.js';
+
+const ACCEPT = 0.5;       // minimum score to accept a match
+const TIE = 0.06;         // scores this close are considered ambiguous
+
+const INDEX = new WeakMap();
+
+function addTokens(set, value, { numbers = false } = {}) {
+  if (!value) return;
+  for (const t of tokenize(value)) {
+    if (!numbers && /^\d+$/.test(t)) continue;
+    if (t.length === 1 && !/\d/.test(t)) continue;
+    set.add(t);
+  }
+}
+
+/** Token sets for an element, computed once. */
+function indexOf(d, aliasOf) {
+  let x = INDEX.get(d);
+  if (x) return x;
+  const strong = new Set();
+  const text = new Set();
+  const weak = new Set();
+  const ctx = new Set();
+  const alias = new Set();
+  addTokens(strong, d.testid);
+  if (!isGeneratedId(d.id)) addTokens(strong, d.id);
+  addTokens(strong, d.name);
+  addTokens(strong, d.label);
+  addTokens(strong, d.nameAttr);
+  addTokens(strong, d.placeholder);
+  const t = squash(d.text || '');
+  if (t && t.length <= 80) addTokens(text, t);
+  addTokens(weak, d.cls);
+  if (d.href) addTokens(weak, String(d.href).split(/[?#]/)[0].split('/').filter(Boolean).pop());
+  addTokens(ctx, d.ctx);
+  if (aliasOf) for (const a of aliasOf(d) || []) addTokens(alias, a);
+  const ident = new Set();
+  for (const s of [strong, text]) for (const tok of s) if (!TARGET_STOPWORDS.has(tok)) ident.add(tok);
+  x = { strong, text, weak, ctx, alias, ident };
+  INDEX.set(d, x);
+  return x;
+}
+
+function sim(q, t) {
+  if (q === t) return 1;
+  if (areSynonyms(q, t) || areSynonyms(stem(q), stem(t))) return 0.9;
+  return wordSimilarity(q, t);
+}
+
+function bestIn(q, set, weight) {
+  let best = 0;
+  let tok = null;
+  if (set.has(q)) return { score: weight, tok: q };
+  for (const t of set) {
+    const s = sim(q, t) * weight;
+    if (s > best) { best = s; tok = t; }
+  }
+  return { score: best, tok };
+}
+
+/** How well a list of spoken words is covered by an element (and, softly, by where it lives). */
+function coverage(Q, x, parentIdx, heard) {
+  if (!Q.length) return { cov: 0, matched: new Set() };
+  let sum = 0;
+  const matched = new Set();
+  for (const q of Q) {
+    let best = { score: 0, tok: null };
+    for (const [set, w] of [[x.strong, 1], [x.text, 0.88], [x.alias, 0.8], [x.weak, 0.6]]) {
+      const b = bestIn(q, set, w);
+      if (b.score > best.score) best = b;
+      if (best.score >= 1) break;
+    }
+    if (best.score >= 0.55 && best.tok) {
+      matched.add(best.tok);
+      if (heard && best.tok !== q && stem(best.tok) !== stem(q) && !areSynonyms(q, best.tok) && !areSynonyms(stem(q), stem(best.tok))) {
+        heard.set(q, best.tok);
+      }
+    }
+    if (best.score < 0.5) {
+      let c = bestIn(q, x.ctx, 1).score;
+      for (const px of parentIdx) c = Math.max(c, bestIn(q, px.strong, 1).score, bestIn(q, px.text, 0.8).score);
+      best = { score: Math.max(best.score, c * 0.46), tok: null };
+    }
+    sum += best.score;
+  }
+  return { cov: sum / Q.length, matched };
+}
+
+function ctxCoverage(Q, x, parentIdx) {
+  if (!Q.length) return 0;
+  let sum = 0;
+  for (const q of Q) {
+    let c = bestIn(q, x.ctx, 1).score;
+    for (const px of parentIdx) c = Math.max(c, bestIn(q, px.strong, 1).score, bestIn(q, px.text, 0.85).score);
+    sum += c;
+  }
+  return sum / Q.length;
+}
+
+const CONTROL_ROLES = new Set(['button', 'link', 'textbox', 'searchbox', 'spinbutton', 'checkbox', 'radio', 'combobox',
+  'listbox', 'switch', 'tab', 'img', 'heading', 'slider', 'option', 'menuitem']);
+
+function typeBonus(target, d) {
+  const hint = target.typeHint;
+  if (!hint) return 0;
+  const roles = TYPE_ROLES[hint];
+  if (!roles) {
+    if (hint === 'badge') return (d.kinds || []).includes('badge') ? 0.08 : 0;
+    return 0;
+  }
+  if (roles.includes(d.role)) return 0.12;
+  if (hint === 'textbox' && isFormControl(d)) return 0.1;
+  if (CONTROL_ROLES.has(d.role)) return -0.25;
+  return -0.05;
+}
+
+function wantBonus(want, d) {
+  if (!want) return 0;
+  const shown = shownText(d);
+  switch (want) {
+    case 'number':
+      if (soleNumber(shown) !== null) return 0.12;
+      if (extractNumbers(shown).length) return 0.04;
+      return isFormControl(d) ? -0.02 : -0.12;
+    case 'toggle': return isCheckable(d) ? 0.15 : -0.3;
+    case 'control': return isInteractive(d) ? 0.1 : -0.18;
+    case 'field': return isFormControl(d) ? 0.12 : -0.05;
+    case 'focus': return isInteractive(d) ? 0.08 : -0.1;
+    default: return 0;
+  }
+}
+
+/**
+ * Build the lookup helpers a resolution needs for one set of candidate elements.
+ * @param {object[]} elements element descriptions (usually: everything visible at one moment)
+ */
+export function makeScene(elements, opt = {}) {
+  const byEid = new Map();
+  for (const d of elements) byEid.set(d.eid, d);
+  const parentsOf = (d) => {
+    const out = [];
+    let p = d.p;
+    for (let i = 0; i < 5 && p != null; i++) {
+      const pd = byEid.get(p);
+      if (!pd) break;
+      out.push(pd);
+      p = pd.p;
+    }
+    return out;
+  };
+  const isAncestor = (a, b) => parentsOf(b).some((p) => p.eid === a.eid);
+  return { elements, byEid, parentsOf, isAncestor, aliasOf: opt.aliasOf, pointer: opt.pointer, last: opt.last, recent: opt.recent || new Set() };
+}
+
+function related(scene, a, b) {
+  return a.eid === b.eid || scene.isAncestor(a, b) || scene.isAncestor(b, a);
+}
+
+/** Score one element against a spoken target. Returns { score, heard }. */
+export function scoreElement(target, d, scene, want) {
+  const x = indexOf(d, scene.aliasOf);
+  const parentIdx = scene.parentsOf(d).map((p) => indexOf(p, scene.aliasOf));
+  const notType = (t) => t !== target.typeWord && stem(t) !== target.typeWord;
+  const head = (target.tokens || []).filter(notType);
+  const all = (target.allTokens || target.tokens || []).filter(notType);
+  const heard = new Map();
+
+  let base;
+  if (!all.length) {
+    // The phrase was only a type ("the button", "the checkbox").
+    const roles = TYPE_ROLES[target.typeHint] || [];
+    base = roles.includes(d.role) ? 0.6 : 0;
+  } else {
+    const precisionOf = (matched) => (x.ident.size ? Math.min(1, matched.size / Math.min(x.ident.size, 6)) : 0.5);
+    const flat = coverage(all, x, parentIdx, heard);
+    base = flat.cov * (0.75 + 0.25 * precisionOf(flat.matched));
+    if (target.scopeTokens && target.scopeTokens.length && head.length) {
+      // "quantity of masala chai": the head names the element, the scope names where it lives.
+      const own = coverage(head, x, [], heard);
+      const where = ctxCoverage(target.scopeTokens, x, parentIdx);
+      const split = own.cov * (0.62 + 0.38 * where) * (0.75 + 0.25 * precisionOf(own.matched));
+      if (split > base) base = split;
+    }
+  }
+  if (base <= 0) return { score: 0, heard };
+
+  let score = base + typeBonus(target, d) + wantBonus(want, d);
+  if (!d.vis) score -= 0.2;
+  if (scene.recent.has(d.eid)) score += 0.04;
+  if (scene.pointer && related(scene, scene.pointer, d)) score += 0.06;
+  if (scene.last && scene.last.eid === d.eid) score += 0.03;
+  if (d.inVp) score += 0.02;
+  return { score, heard };
+}
+
+function byPosition(a, b) {
+  const ay = a.box ? a.box[1] : 0;
+  const by = b.box ? b.box[1] : 0;
+  if (Math.abs(ay - by) > 6) return ay - by;
+  return (a.box ? a.box[0] : 0) - (b.box ? b.box[0] : 0);
+}
+
+/**
+ * Resolve a spoken target to one element.
+ * @returns {{ el, score, ambiguous: object[], near: object[], heard: Map, via: string }}
+ */
+export function resolve(target, scene, { want } = {}) {
+  const empty = { el: null, score: 0, ambiguous: [], near: [], heard: new Map(), via: 'none' };
+  if (!target) return empty;
+
+  // "this", "it": what the pointer is on, or what was just used.
+  if (target.deictic) {
+    const order = target.deictic === 'pointer' ? [scene.pointer, scene.last] : [scene.last, scene.pointer];
+    const hasWords = (target.tokens && target.tokens.length) || target.typeHint;
+    for (const cand of order) {
+      if (!cand) continue;
+      const current = scene.byEid.get(cand.eid) || cand;
+      if (!hasWords) return { ...empty, el: current, score: 1, via: cand === scene.pointer ? 'pointer' : 'last' };
+      // "this button": the pointed element, or the nearest relative of the right type.
+      const pool = [current, ...scene.parentsOf(current), ...scene.elements.filter((d) => d.p === current.eid)];
+      let best = null;
+      for (const d of pool) {
+        const roles = TYPE_ROLES[target.typeHint] || [];
+        const s = (roles.includes(d.role) ? 0.7 : 0) + scoreElement(target, d, scene, want).score * 0.3;
+        if (s > 0.5 && (!best || s > best.s)) best = { d, s };
+      }
+      if (best) return { ...empty, el: best.d, score: 0.9, via: cand === scene.pointer ? 'pointer' : 'last' };
+    }
+    if (!hasWords) return empty;
+  }
+
+  const scored = [];
+  const heardAll = new Map();
+  for (const d of scene.elements) {
+    const { score, heard } = scoreElement(target, d, scene, want);
+    if (score > 0.2) scored.push({ d, score, heard });
+  }
+  scored.sort((a, b) => b.score - a.score || byPosition(a.d, b.d));
+  if (!scored.length || scored[0].score < ACCEPT) {
+    return { ...empty, near: scored.slice(0, 3).map((s) => s.d) };
+  }
+
+  // Ordinals pick among the group of similar matches, in reading order.
+  if (target.ordinal) {
+    const group = scored.filter((s) => s.score >= Math.max(ACCEPT, scored[0].score - 0.15)).map((s) => s.d);
+    const outer = group.filter((d) => !group.some((o) => o !== d && scene.isAncestor(o, d)));
+    outer.sort(byPosition);
+    const pick = target.ordinal === -1 ? outer[outer.length - 1] : outer[target.ordinal - 1];
+    if (!pick) return { ...empty, near: outer.slice(0, 3), via: 'ordinal-out-of-range', groupSize: outer.length };
+    return { ...empty, el: pick, score: scored[0].score, via: 'ordinal', group: outer };
+  }
+
+  let top = scored[0];
+  // Nested matches (a row and the value inside it) are the same answer, not an ambiguity:
+  // prefer the innermost element that still carries what we want to read.
+  const rivals = [];
+  for (const s of scored.slice(1)) {
+    if (s.score < top.score - TIE) break;
+    if (related(scene, s.d, top.d)) {
+      const inner = scene.isAncestor(top.d, s.d) ? s : top;
+      const outer = inner === s ? top : s;
+      const preferInner = want === 'number' ? soleNumber(shownText(inner.d)) !== null : want === 'control' || want === 'toggle' || want === 'field' ? isInteractive(inner.d) : true;
+      top = preferInner ? inner : outer;
+      continue;
+    }
+    rivals.push(s);
+  }
+  for (const [k, v] of top.heard) heardAll.set(k, v);
+  return {
+    el: top.d,
+    score: top.score,
+    ambiguous: rivals.slice(0, 4).map((s) => s.d),
+    near: [],
+    heard: heardAll,
+    via: 'name',
+    group: target.quant === 'all' ? scored.filter((s) => s.score >= Math.max(ACCEPT, top.score - 0.12)).map((s) => s.d).sort(byPosition) : undefined
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Kinds: "an error", "a success toast", "the spinner"
+// ---------------------------------------------------------------------------
+
+const MESSAGE_KINDS = ['toast', 'dialog', 'tooltip', 'error', 'success'];
+
+/** 0 = not that kind; 1 = the markup says so; lower = inferred from the wording. */
+export function kindStrength(d, kind, { recent = false } = {}) {
+  const accepts = KIND_ACCEPTS[kind] || [kind];
+  const kinds = d.kinds || [];
+  if (kinds.some((k) => accepts.includes(k))) {
+    if ((kind === 'error' && kinds.includes('success')) || (kind === 'success' && kinds.includes('error'))) return 0;
+    return 1;
+  }
+  if (kind === 'error' || kind === 'success') {
+    const mine = kind === 'error' ? ERROR_TEXT : SUCCESS_TEXT;
+    const theirs = kind === 'error' ? SUCCESS_TEXT : ERROR_TEXT;
+    const opposite = kind === 'error' ? 'success' : 'error';
+    const text = squash(d.text || '');
+    if (!text || kinds.includes(opposite)) return 0;
+    const messagey = kinds.some((k) => MESSAGE_KINDS.includes(k)) || /^(?:alert|status|alertdialog)$/.test(d.role || '');
+    if (messagey && mine.test(text) && !theirs.test(text)) return 0.8;
+    if (messagey && mine.test(text)) return 0.6;
+    // Plain text that newly appeared and reads like an error/success.
+    if (recent && text.length <= 160 && mine.test(text) && !theirs.test(text) && !isInteractive(d)) return 0.55;
+    if (kind === 'error' && d.st && d.st.invalid && text) return 0.5;
+  }
+  return 0;
+}
+
+/**
+ * Elements of a kind among `entries` (from World.window), best first.
+ * Each entry: { desc, appearedAt, visibleAtEnd, startVis }.
+ */
+export function findKind(target, entries, scene) {
+  const out = [];
+  const rest = target.kindRest ? tokenize(target.kindRest).filter((t) => !TARGET_STOPWORDS.has(t)) : [];
+  const scope = target.scopeTokens || [];
+  const words = [...rest, ...scope];
+  for (const e of entries) {
+    const d = e.desc;
+    const recent = e.appearedAt !== null || e.touched;
+    const strength = kindStrength(d, target.kindOf, { recent });
+    if (!strength) continue;
+    let score = strength + (e.appearedAt !== null ? 0.3 : 0) + (e.visibleAtEnd ? 0.05 : 0);
+    if (words.length) {
+      const x = indexOf(d, scene.aliasOf);
+      const parentIdx = scene.parentsOf(d).map((p) => indexOf(p, scene.aliasOf));
+      const own = coverage(words, x, parentIdx).cov;
+      const near = ctxCoverage(words, x, parentIdx);
+      const fit = Math.max(own, near);
+      if (fit < 0.34) continue; // "email error" must be about email
+      score += fit * 0.4;
+    }
+    out.push({ ...e, score });
+  }
+  // A container and the message inside it are one message: keep the best of each family.
+  out.sort((a, b) => b.score - a.score);
+  const kept = [];
+  for (const o of out) {
+    if (kept.some((k) => related(scene, k.desc, o.desc))) continue;
+    kept.push(o);
+  }
+  return kept;
+}
+
+// ---------------------------------------------------------------------------
+// Values next to labels: <span>Total</span><span>₹300</span>
+// ---------------------------------------------------------------------------
+
+/** If `d` is a label without a number, find the number it labels. */
+export function associatedNumber(d, scene) {
+  const own = soleNumber(shownText(d));
+  if (own !== null) return { el: d, value: own };
+  const nums = extractNumbers(shownText(d));
+  if (nums.length) return { el: d, value: null, many: nums.map((n) => n.value) };
+
+  const candidates = [];
+  const consider = (o, weight) => {
+    if (o.eid === d.eid || !o.vis) return;
+    const n = soleNumber(shownText(o));
+    if (n === null) return;
+    const dx = (o.box ? o.box[0] : 0) - (d.box ? d.box[0] + d.box[2] : 0);
+    const dy = Math.abs((o.box ? o.box[1] : 0) - (d.box ? d.box[1] : 0));
+    // Values sit to the right of, or just below, their label.
+    const dist = (dx >= -4 ? dx : 400 - dx) + dy * 3;
+    candidates.push({ o, n, cost: dist * weight });
+  };
+  for (const o of scene.elements) if (o.p === d.eid) consider(o, 0.5);            // children
+  for (const o of scene.elements) if (d.p != null && o.p === d.p) consider(o, 1); // siblings
+  const parent = d.p != null ? scene.byEid.get(d.p) : null;
+  if (parent) {
+    const n = soleNumber(shownText(parent));
+    if (n !== null) candidates.push({ o: parent, n, cost: 30 });
+    for (const o of scene.elements) if (parent.p != null && o.p === parent.p && o.eid !== parent.eid) consider(o, 1.6); // cousins' row
+  }
+  if (!candidates.length) return { el: d, value: null };
+  candidates.sort((a, b) => a.cost - b.cost);
+  return { el: candidates[0].o, value: candidates[0].n, via: 'label' };
+}
+
+// ---------------------------------------------------------------------------
+// Groups: "3 items in the cart"
+// ---------------------------------------------------------------------------
+
+const ITEM_CLASS = /(?:^|[\s_-])(?:item|card|row|product|tile|entry|result|line|record|cell|option|post|task|todo|message|comment|order)(?:$|[\s_-])/i;
+const STATE_CLASS = /\b(?:active|selected|hover|focus|focused|open|current|disabled|first|last|odd|even|is-\w+|has-\w+)\b/g;
+
+function isItemLike(d) {
+  return /^(?:listitem|row|option|article|menuitem|treeitem|gridcell)$/.test(d.role || '') || /^(?:li|tr|article)$/.test(d.tag || '') || ITEM_CLASS.test(d.cls || '') || ITEM_CLASS.test(d.testid || '');
+}
+
+function signature(d) {
+  const cls = squash(String(d.cls || '').replace(STATE_CLASS, ' ')).split(' ').filter(Boolean).sort().join('.');
+  const tid = String(d.testid || '').replace(/[-_]?(?:\d+|[a-z0-9]+)$/i, '-*');
+  return `${d.tag}|${d.role || ''}|${cls}|${d.testid ? tid : ''}`;
+}
+
+function groupBySignature(list) {
+  const groups = new Map();
+  for (const d of list) {
+    const key = signature(d);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(d);
+  }
+  return [...groups.values()];
+}
+
+/**
+ * Count the things a phrase refers to.
+ * @returns {{ count: number|null, members: object[], via: string, container?: object, textEl?: object }}
+ */
+export function resolveGroup(target, scene) {
+  const visible = scene.elements.filter((d) => d.vis);
+  const headTarget = { ...target, tokens: target.headTokens || target.tokens, allTokens: target.headTokens || target.tokens, scopeTokens: undefined, ordinal: undefined };
+  const scopeTarget = target.scope ? { phrase: target.scope, tokens: target.scopeTokens, allTokens: target.scopeTokens } : null;
+
+  let container = null;
+  if (scopeTarget) {
+    const r = resolve(scopeTarget, makeSceneLike(scene, visible));
+    // Prefer a region over the button that opens it ("cart" the panel, not "cart" the icon).
+    if (r.el) {
+      const regions = [r.el, ...r.ambiguous].filter((d) => !isInteractive(d));
+      container = regions[0] || r.el;
+    }
+  }
+  const inScope = (d) => {
+    if (!scopeTarget) return true;
+    if (container && (scene.isAncestor(container, d))) return true;
+    const x = indexOf(d, scene.aliasOf);
+    const parents = scene.parentsOf(d).map((p) => indexOf(p, scene.aliasOf));
+    return ctxCoverage(scopeTarget.tokens, x, parents) >= 0.6;
+  };
+
+  // 1. Elements whose own names match the head noun.
+  const matches = [];
+  for (const d of visible) {
+    const { score } = scoreElement(headTarget, d, scene);
+    if (score >= ACCEPT && inScope(d)) matches.push({ d, score });
+  }
+  if (matches.length) {
+    const groups = groupBySignature(matches.map((m) => m.d));
+    const scoreOf = new Map(matches.map((m) => [m.d.eid, m.score]));
+    let best = null;
+    for (const g of groups) {
+      const avg = g.reduce((s, d) => s + scoreOf.get(d.eid), 0) / g.length;
+      // Outermost repeated, item-like group wins: the cards, not the titles inside them.
+      const nested = groups.some((o) => o !== g && g.every((d) => o.some((od) => scene.isAncestor(od, d))));
+      const rank = avg + (g.every(isItemLike) ? 0.25 : 0) + (g.length > 1 ? 0.1 : 0) - (nested ? 0.2 : 0) - (g.every(isInteractive) && !g.every(isItemLike) ? 0.1 : 0);
+      if (!best || rank > best.rank) best = { g, rank };
+    }
+    const g = best.g;
+    // A single matching container ("the results list") is counted by its repeated children.
+    if (g.length === 1 && !isItemLike(g[0])) {
+      const kids = repeatedChildren(g[0], scene, visible);
+      if (kids.length) return { count: kids.length, members: kids, via: 'children', container: g[0] };
+      const asText = countFromText(target, [g[0]]);
+      if (asText) return asText;
+    } else {
+      return { count: g.length, members: g, via: 'elements', container: container || undefined };
+    }
+  }
+
+  // 2. Nothing is named that, but the scope exists: count its repeated children.
+  if (container) {
+    const kids = repeatedChildren(container, scene, visible);
+    if (kids.length) return { count: kids.length, members: kids, via: 'children', container };
+    const asText = countFromText(target, [container, ...visible.filter((d) => scene.isAncestor(container, d))]);
+    if (asText) return { ...asText, container };
+    if (/\b(?:empty|no items|nothing|no results|0 items)\b/i.test(shownText(container)) || !shownText(container)) {
+      return { count: 0, members: [], via: 'empty', container };
+    }
+    return { count: 0, members: [], via: 'children', container };
+  }
+
+  // 3. A sentence on the page that states the number: "3 results", "Showing 12 products".
+  const asText = countFromText(target, visible);
+  if (asText) return asText;
+  return { count: matches.length ? matches.length : null, members: matches.map((m) => m.d), via: matches.length ? 'elements' : 'none' };
+}
+
+function makeSceneLike(scene, elements) {
+  return { ...scene, elements };
+}
+
+function repeatedChildren(container, scene, visible) {
+  // Direct children first, then grandchildren (a <ul> inside the container).
+  for (const depth of [1, 2]) {
+    const kids = visible.filter((d) => {
+      const parents = scene.parentsOf(d);
+      return parents[depth - 1] && parents[depth - 1].eid === container.eid;
+    });
+    const groups = groupBySignature(kids).filter((g) => g.length > 1 || g.every(isItemLike));
+    const itemGroups = groups.filter((g) => g.every(isItemLike));
+    const pool = itemGroups.length ? itemGroups : groups.filter((g) => g.length > 1);
+    if (pool.length) return pool.sort((a, b) => b.length - a.length)[0];
+  }
+  return [];
+}
+
+function countFromText(target, elements) {
+  const words = (target.headTokens || target.tokens || []).map((t) => stem(t));
+  if (!words.length) return null;
+  for (const d of elements) {
+    const text = shownText(d).toLowerCase();
+    if (!text || text.length > 200) continue;
+    const m = /(\d+)\s+([a-z]+)/g;
+    let hit;
+    while ((hit = m.exec(text))) {
+      if (words.some((w) => sim(w, stem(hit[2])) >= 0.9)) return { count: Number(hit[1]), members: [], via: 'text', textEl: d };
+    }
+  }
+  return null;
+}
+
+export { ACCEPT };

@@ -1,0 +1,1394 @@
+// Turns what someone said into structured, checkable expectations.
+//
+//   "I expect the cart count to be two"   -> { kind: 'text',   target: cart count, op: 'eq', value: 2 }
+//   "Pay should stay disabled"            -> { kind: 'state',  target: pay,        op: 'disabled' }
+//   "I expect an error, not success"      -> [{ kind: 'exists', kindOf: 'error', op: 'present' },
+//                                             { kind: 'exists', kindOf: 'success', op: 'absent' }]
+//
+// The parser is deterministic: no model, no network, no key. Anything it cannot
+// turn into a check becomes a `note`, which is kept in the report but never judged.
+
+import { squash, tokenize, stem, wordsToNumbers, truncate } from './text.js';
+import {
+  lookupState, STATE_OPPOSITE, STATE_WORDS, splitKind, KIND_NOUN, TYPE_NOUNS, COMPOUNDS, ACTION_VERBS,
+  PARTICIPLES, THIRD_PERSON, VISUAL_WORDS, VAGUE_WORDS, TARGET_STOPWORDS, HINGLISH_MARKERS
+} from './lexicon.js';
+import { hinglishToEnglish } from './hinglish.js';
+
+// ---------------------------------------------------------------------------
+// Pre-processing
+// ---------------------------------------------------------------------------
+
+const CONTRACTIONS = [
+  [/\bshouldn'?t\b/g, 'should not'], [/\bdoesn'?t\b/g, 'does not'], [/\bdon'?t\b/g, 'do not'],
+  [/\bdidn'?t\b/g, 'did not'], [/\bisn'?t\b/g, 'is not'], [/\baren'?t\b/g, 'are not'],
+  [/\bwasn'?t\b/g, 'was not'], [/\bweren'?t\b/g, 'were not'], [/\bwon'?t\b/g, 'will not'],
+  [/\bwouldn'?t\b/g, 'would not'], [/\bcan'?t\b/g, 'can not'], [/\bcannot\b/g, 'can not'],
+  [/\bcouldn'?t\b/g, 'could not'], [/\bmustn'?t\b/g, 'must not'], [/\bhasn'?t\b/g, 'has not'],
+  [/\bhaven'?t\b/g, 'have not'], [/\bit's\b/g, 'it is'], [/\bthat's\b/g, 'that is'],
+  [/\bthere's\b/g, 'there is'], [/\bi'm\b/g, 'i am'], [/\bi'd\b/g, 'i would'], [/\bwhat's\b/g, 'what is'],
+  [/\bshould've\b/g, 'should have'], [/\bi've\b/g, 'i have'], [/\bwe're\b/g, 'we are'],
+  [/\bthey're\b/g, 'they are'], [/\bit'll\b/g, 'it will'], [/\bi'll\b/g, 'i will'], [/\blet's\b/g, 'let us']
+];
+
+const FILLERS = /\b(?:um+|uh+|erm+|hmm+|you know|i mean|basically|actually|literally|honestly|obviously|of course|kind of|sort of|i think|i guess|i believe|i suppose|probably|maybe|perhaps|please|ideally|technically|logically|normally|usually|typically|really|simply|definitely|certainly|surely|clearly|just)\b,?/g;
+
+const UNIT = '(?:rupees?|rs|inr|dollars?|usd|bucks?|euros?|pounds?|percent|percentage|paise|paisa|cents?|px|pixels?|ms|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|days?)';
+const NUM = '-?\\d+(?:\\.\\d+)?';
+
+/** Pull quoted strings out so later normalisation cannot damage them. */
+function protectQuotes(raw) {
+  const quotes = [];
+  let s = raw.replace(/[\u201C\u201D\u201F]/g, '"').replace(/[\u2018\u2019\u201B]/g, "'");
+  s = s.replace(/"([^"]{1,300})"|`([^`]{1,300})`|(?<=^|[\s(,:])'([^']{1,300})'(?=$|[\s),.:;!?])/g, (m, a, b, c) => {
+    quotes.push(a ?? b ?? c);
+    return ` qzq${quotes.length - 1}qzq `;
+  });
+  return { s, quotes };
+}
+
+function restoreQuotes(s, quotes) {
+  return String(s).replace(/qzq(\d+)qzq/g, (m, i) => quotes[Number(i)] ?? m);
+}
+
+function preprocess(input) {
+  let s = input.toLowerCase();
+  for (const [rx, to] of CONTRACTIONS) s = s.replace(rx, to);
+  s = s.replace(/(\w)'s\b/g, '$1');               // possessives: "product's price" -> "product price"
+  s = s.replace(/[\u2013\u2014]/g, ', ').replace(/\s-\s/g, ', ');
+  s = s.replace(/[!?]+/g, ' ').replace(/[()[\]{}]/g, ' ');
+  s = s.replace(/(\d),(?=\d{2,3}(?:\D|$))/g, '$1'); // 1,499 -> 1499 ; 1,49,999 -> 149999
+  s = s.replace(/(?:₹|\brs\.?)\s?(\d[\d.]*)/g, '$1 rupees').replace(/\$\s?(\d[\d.]*)/g, '$1 dollars')
+    .replace(/€\s?(\d[\d.]*)/g, '$1 euros').replace(/£\s?(\d[\d.]*)/g, '$1 pounds').replace(/(\d)\s?%/g, '$1 percent');
+  s = s.replace(/(?<![\d/:])\s*:\s+/g, ' ');       // "expect: cart count 2"
+  s = s.replace(FILLERS, ' ');
+  // "like" as a verbal tic: "it should like be 2", "the count is like 2"
+  s = s.replace(/,\s*like\s*,/g, ' ').replace(/\b(should|must|will|would|to|is|was|are|be|not) like (?=(?:be|say|show|display|have|stay|appear|go|not|\d)\b)/g, '$1 ');
+  for (const [rx, to] of COMPOUNDS) s = s.replace(rx, to);
+  return s.replace(/\s+,/g, ',').replace(/\s+/g, ' ').trim();
+}
+
+/** After number words become digits: fold "268 rupees 20 paise" into one amount. */
+function foldAmounts(s) {
+  return s
+    .replace(new RegExp(`(${NUM}) rupees?(?: and)? (\\d{1,2}) pais[ea]`, 'g'), (m, a, b) => `${Number(a) + Number(b) / 100} rupees`)
+    .replace(new RegExp(`(${NUM}) dollars?(?: and)? (\\d{1,2}) cents?`, 'g'), (m, a, b) => `${Number(a) + Number(b) / 100} dollars`);
+}
+
+function splitSentences(s) {
+  return s
+    .split(/(?<=[a-z0-9"')])\.\s+(?=[a-z"'])|;|\n+/)
+    .map((x) => x.replace(/[.\s]+$/, '').trim())
+    .filter(Boolean);
+}
+
+// ---------------------------------------------------------------------------
+// Modals, lead-ins, canonical "X should Y" form
+// ---------------------------------------------------------------------------
+
+const MODAL_RX = /\b(?:should|must|shall|gotta|will|would|(?:is|are|was|were|am) (?:supposed|meant|expected|going|required|intended|designed) to|(?:has|have|had|needs|need|needed|ought|got) to)\b/;
+
+const hasModal = (s) => MODAL_RX.test(s);
+
+const LEADINS = [
+  /^(?:and|so|then|also|now|ok|okay|alright|well|see|look|here|next|again|yes|yeah|yep|hey|right|finally|first|firstly|secondly|lastly|after that|after this|at this point|by now|right now|and then|and now|and also|at this stage|in this case|this time|once again|plus)\b[, ]*/,
+  /^(?:i|we|you) (?:would |do |did |still |also |now |always |fully |totally )*(?:expect|expected|expects|am expecting|are expecting|was expecting|were expecting|assume|assumed|was assuming|believe|believed|thought|was thinking|suppose|supposed|hope|hoped|was hoping|anticipate|anticipated|want|wanted|need|needed|would like|wish|wished)\b(?: that| to see that)?[, ]*/,
+  /^(?:expect|expected|expecting|expectation|the expectation|my expectation|expected behaviou?r|expected result)\b(?: is| was| here is)?(?: that)?[,: ]*/,
+  /^(?:make sure|ensure|verify|check|assert|confirm|validate)\b(?: that| if| whether)?[,: ]*/,
+  /^(?:it is|it was) (?:expected|supposed|assumed) that[, ]*/,
+  /^(?:in my opinion|to me|for me|by default|as a user|as per (?:the )?(?:spec|design|requirements?))\b[, ]*/
+];
+
+function stripLeadIns(input) {
+  let s = input.trim();
+  let stripped = false;
+  for (let guard = 0; guard < 8; guard++) {
+    let changed = false;
+    for (const rx of LEADINS) {
+      const next = s.replace(rx, '');
+      if (next !== s && next.trim()) { s = next.trim(); changed = true; stripped = true; }
+    }
+    if (!changed) break;
+  }
+  return { s, stripped };
+}
+
+const INF_VERBS = ['be', 'show', 'say', 'display', 'read', 'have', 'contain', 'include', 'stay', 'remain', 'appear',
+  'disappear', 'open', 'close', 'go', 'navigate', 'redirect', 'increase', 'decrease', 'change', 'update', 'equal',
+  'become', 'get', 'fail', 'succeed', 'return', 'work', 'load', 'render', 'exist', 'popup', 'pop', 'come', 'match',
+  'start', 'end', 'take', 'bring', 'send', 'lead', 'list', 'mention', 'state', 'tell', 'print', 'drop', 'reduce',
+  'refresh', 'vanish', 'dismiss', 'clear', 'land', 'move', 'call', 'fire', 'respond', 'throw', 'log', 'hide',
+  'collapse', 'expand', 'grow', 'rise', 'fall', 'give', 'keep', 'turn', 'look', 'see', 'find', 'notice', 'receive',
+  'reflect', 'total', 'add', 'error', 'pass', 'persist', 'trigger', 'shrink', 'recalculate', 'reload', 'leave'];
+const INF_RX = new RegExp(`^(.+?) to (not )?(${INF_VERBS.join('|')})\\b(.*)$`);
+
+/** "paying" -> "pay", "submitting" -> "submit", "placing" -> "place" */
+function fromGerund(word) {
+  const base = word.replace(/ing$/, '');
+  for (const v of ACTION_VERBS) {
+    if (v === base || v === base + 'e' || (base.length > 2 && base.slice(0, -1) === v && base.at(-1) === base.at(-2))) return v;
+  }
+  return base;
+}
+
+/** Rewrite the many ways of stating an expectation into "<subject> should <predicate>". */
+function canonicalize(input) {
+  let s = input.trim();
+  let mood = 'modal';
+
+  const m = MODAL_RX.exec(s);
+  if (m) s = (s.slice(0, m.index) + 'should' + s.slice(m.index + m[0].length)).replace(/\s+/g, ' ');
+
+  // "should have shown" -> "should show"; "should have been" -> "should be"
+  s = s.replace(/\bshould (not )?have been\b/, 'should $1be');
+  s = s.replace(/\bshould (not )?have (\w+)\b/, (all, neg, w) => (PARTICIPLES[w] ? `should ${neg || ''}${PARTICIPLES[w]}` : all));
+
+  // "I can / can't click X"
+  s = s.replace(/^(i|we|you|user|the user|users) can not\b/, '$1 should not be able to')
+    .replace(/^(i|we|you|user|the user|users) can\b/, '$1 should be able to');
+
+  // "it should not let me pay" / "it should stop me from paying" -> "I should not be able to pay"
+  s = s.replace(/^(?:it|this|that|they|the (?:app|page|site|form|system|button|ui)) should (not )?(?:let|allow) (?:me|us|the user|users|you|anyone|people) (?:to )?(.+)$/,
+    (all, neg, rest) => `i should ${neg || ''}be able to ${rest}`);
+  s = s.replace(/^(?:it|this|that|they|the (?:app|page|site|form|system|button|ui)) should (not )?(?:prevent|stop|block|keep) (?:me|us|the user|users|you|anyone|people) from (\w+ing)\b(.*)$/,
+    (all, neg, gerund, rest) => `i should ${neg ? '' : 'not '}be able to ${fromGerund(gerund)}${rest}`);
+
+  if (/\bshould\b/.test(s)) return { s, mood };
+
+  // "to see an error" (what is left of "I expect to see an error")
+  if (/^to (?:not )?(?:see|get|have|find|notice|be|land|stay|remain|end up|go|navigate|receive)\b/.test(s)) {
+    return { s: 'i should ' + s.slice(3), mood };
+  }
+  // "the cart count to be 2"
+  const inf = INF_RX.exec(s);
+  if (inf && !/^(?:i|we|you)$/.test(inf[1].trim())) {
+    return { s: `${inf[1].trim()} should ${inf[2] || ''}${inf[3]}${inf[4]}`.replace(/\s+/g, ' ').trim(), mood };
+  }
+
+  // Indicative statements: "the cart count is 2", "the button says pay", "there are 3 items".
+  mood = 'indicative';
+  let r = /^there (?:is|are|was|were) (not )?(.*)$/.exec(s);
+  if (r) return { s: `there should ${r[1] || ''}be ${r[2]}`, mood };
+  r = /^(i|we|you|user|the user) (?:do|did|does|can|could) not (see|get|have|find|notice)\b(.*)$/.exec(s);
+  if (r) return { s: `${r[1]} should not ${r[2]}${r[3]}`, mood };
+  r = /^(i|we|you|user|the user) (?:am |are |is )?(see|get|have|find|notice|seeing|getting|noticing)\b(.*)$/.exec(s);
+  if (r) return { s: `${r[1]} should see${r[3]}`, mood };
+
+  let best = null;
+  const consider = (idx, len, replacement) => { if (idx >= 0 && (!best || idx < best.idx)) best = { idx, len, replacement }; };
+  let c = /(?<=\S) (?:is|are|was|were|am) (not )?/.exec(s);
+  if (c) consider(c.index, c[0].length, ` should ${c[1] || ''}be `);
+  c = /(?<=\S) (?:does|do|did) not /.exec(s);
+  if (c) consider(c.index, c[0].length, ' should not ');
+  c = /(?<=\S) (?:has|have) (not )?/.exec(s);
+  if (c) consider(c.index, c[0].length, ` should ${c[1] || ''}have `);
+  const third = new RegExp(`(?<=\\S) (${Object.keys(THIRD_PERSON).join('|')})\\b`).exec(s);
+  if (third) consider(third.index, third[0].length, ` should ${THIRD_PERSON[third[1]]}`);
+  if (best) {
+    const out = (s.slice(0, best.idx) + best.replacement + s.slice(best.idx + best.len)).replace(/\s+/g, ' ').trim();
+    return { s: out, mood };
+  }
+  return { s, mood: 'elliptical' };
+}
+
+// ---------------------------------------------------------------------------
+// Targets and values
+// ---------------------------------------------------------------------------
+
+const ORDINALS = {
+  first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5,
+  sixth: 6, '6th': 6, seventh: 7, '7th': 7, eighth: 8, '8th': 8, ninth: 9, '9th': 9, tenth: 10, '10th': 10,
+  last: -1, final: -1
+};
+const SCOPE_PREP = /\s(?:in|inside|within|on|under|below|beneath|above|of|for|from|at|near|beside|next to|on top of|at the top of|at the bottom of)\s(?:the |my |this |that |a |an )?/;
+const DEICTIC_ALONE = /^(?:this|that|it|here|these|those|this one|that one|this thing|that thing|this here|this element|that element)$/;
+
+// In English the head noun comes last: "pay button", "email field". Only that word says what
+// sort of element is meant ("item price" is a price, not an item).
+function lastTypeNoun(phrase) {
+  const last = phrase.split(' ').pop() || '';
+  if (TYPE_NOUNS[last]) return last;
+  const singular = stem(last);
+  return TYPE_NOUNS[singular] ? singular : null;
+}
+
+/**
+ * Describe what a phrase points at, without yet knowing the page.
+ *
+ *   "the second item in the cart" -> { phrase, head: 'item', scope: 'cart', ordinal: 2, typeHint: 'listitem' }
+ *   "error under the email field" -> { kindOf: 'error', scope: 'email field' }
+ *   "this button"                 -> { deictic: 'pointer', typeHint: 'button' }
+ *
+ * `tokens` are the words that should match the element itself; `scopeTokens` the words
+ * that should match where it lives. The split is a hint, not a hard rule: names such as
+ * "terms of service" contain prepositions too, so the resolver also scores `allTokens`.
+ */
+export function makeTarget(phraseIn) {
+  let phrase = squash(phraseIn).replace(/^(?:the|a|an|my|our|your|its|their|some|any) /, '').trim();
+  const target = { phrase };
+
+  if (DEICTIC_ALONE.test(phrase)) {
+    target.deictic = phrase === 'it' ? 'last' : 'pointer';
+    target.tokens = [];
+    target.allTokens = [];
+    return target;
+  }
+  const dm = /^(this|that|these|those) (.+)$/.exec(phrase);
+  if (dm) { target.deictic = 'pointer'; phrase = dm[2]; }
+
+  const quant = /^(all|both|every|each|all of the|each of the|every single) (?:the |of the )?(.+)$/.exec(phrase);
+  if (quant) { target.quant = 'all'; phrase = quant[2]; }
+
+  // Ordinals: "second item", "last row", "item number 3"
+  const words = phrase.split(' ');
+  const kept = [];
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    if (w in ORDINALS && target.ordinal === undefined) { target.ordinal = ORDINALS[w]; continue; }
+    if (w === 'number' && /^\d+$/.test(words[i + 1] || '') && target.ordinal === undefined) {
+      target.ordinal = Number(words[i + 1]); i++; continue;
+    }
+    kept.push(w);
+  }
+  phrase = kept.join(' ').trim();
+  target.phrase = phrase || target.phrase;
+
+  // Soft scope: "items in the cart" -> head "items", scope "cart".
+  let head = phrase;
+  const sp = SCOPE_PREP.exec(phrase);
+  if (sp && sp.index > 0) {
+    const h = phrase.slice(0, sp.index).trim();
+    const scope = phrase.slice(sp.index + sp[0].length).trim();
+    if (h && scope && contentTokens(h).length + (splitKind(h) ? 1 : 0) > 0) {
+      head = h;
+      target.head = h;
+      target.scope = scope;
+      target.scopeTokens = contentTokens(scope);
+    }
+  }
+
+  const kind = splitKind(head);
+  if (kind) { target.kindOf = kind.kind; target.kindRest = kind.rest; }
+
+  // "pay button", "email field": the type noun comes from the head; a name such as
+  // "terms of service link" keeps its type even though the split put it in the scope.
+  const typeWord = lastTypeNoun(head) || (!kind && target.scope ? lastTypeNoun(target.scope) : null);
+  if (typeWord && !(kind && kind.matched.split(' ').includes(typeWord))) {
+    target.typeHint = TYPE_NOUNS[typeWord];
+    target.typeWord = typeWord;
+  }
+
+  target.tokens = contentTokens(kind ? kind.rest : head);
+  if (target.scope) target.headTokens = target.tokens;
+  target.allTokens = contentTokens(kind ? `${kind.rest} ${target.scope || ''}` : phrase);
+
+  // "name and email" may be one label ("terms and conditions") or two things; keep both readings.
+  const parts = phrase.split(/ (?:and|or) /).map((p) => p.trim()).filter(Boolean);
+  if (parts.length > 1 && parts.length <= 4 && !target.scope) target.parts = parts;
+  return target;
+}
+
+export function contentTokens(phrase) {
+  const out = [];
+  for (const t of tokenize(phrase)) {
+    if (TARGET_STOPWORDS.has(t)) continue;
+    out.push(t);
+  }
+  return out;
+}
+
+/** Leading number with an optional unit. Returns { value, unit, rest } or null. */
+function takeNumber(s) {
+  const m = new RegExp(`^(${NUM})(?: ?(${UNIT}))?(?=$|[\\s,])`).exec(s.trim());
+  if (!m) return null;
+  return { value: Number(m[1]), unit: normaliseUnit(m[2]), rest: s.trim().slice(m[0].length).trim() };
+}
+
+function normaliseUnit(u) {
+  if (!u) return undefined;
+  if (/^(rupees?|rs|inr|paise|paisa)$/.test(u)) return 'INR';
+  if (/^(dollars?|usd|bucks?|cents?)$/.test(u)) return 'USD';
+  if (/^euros?$/.test(u)) return 'EUR';
+  if (/^pounds?$/.test(u)) return 'GBP';
+  if (/^percent/.test(u)) return '%';
+  if (/^(ms|milliseconds?)$/.test(u)) return 'ms';
+  if (/^(seconds?|secs?)$/.test(u)) return 's';
+  return u;
+}
+
+const CMP_RULES = [
+  [new RegExp(`^(?:greater|more|higher|bigger|larger) than (.+)$`), 'gt'],
+  [new RegExp(`^(?:above|over|beyond) (.+)$`), 'gt'],
+  [new RegExp(`^(?:at least|no less than|not less than|minimum of|minimum|min) (.+)$`), 'gte'],
+  [new RegExp(`^(?:less|lower|smaller|fewer) than (.+)$`), 'lt'],
+  [new RegExp(`^(?:below|under|beneath) (.+)$`), 'lt'],
+  [new RegExp(`^(?:at most|no more than|not more than|maximum of|maximum|max|up to) (.+)$`), 'lte'],
+  [new RegExp(`^(?:around|about|approximately|roughly|nearly|close to|almost) (.+)$`), 'approx'],
+  [new RegExp(`^(?:different from|other than|anything but) (.+)$`), 'ne'],
+  [new RegExp(`^(?:exactly|equal to|equals|precisely|only|still) (.+)$`), 'eq']
+];
+const CMP_FLIP = { gt: 'lte', gte: 'lt', lt: 'gte', lte: 'gt', eq: 'ne', ne: 'eq', approx: 'ne' };
+
+/**
+ * Parse the complement of "should be ..." / "should say ..." as a value.
+ * Returns { type: 'number', op, value, value2?, unit } | { type: 'string', op, value, quoted } | { type: 'empty' }
+ */
+function parseValue(input, env) {
+  let s = squash(input).replace(/[.,]+$/, '').trim();
+  if (!s) return null;
+
+  const q = /^qzq(\d+)qzq$/.exec(s);
+  if (q) return { type: 'string', value: env.quotes[Number(q[1])], quoted: true };
+
+  if (/^(?:nothing|empty|blank|none)$/.test(s)) return { type: 'empty' };
+
+  const between = new RegExp(`^between (${NUM})(?: ?${UNIT})? (?:and|to) (${NUM})(?: ?(${UNIT}))?$`).exec(s);
+  if (between) return { type: 'number', op: 'between', value: Number(between[1]), value2: Number(between[2]), unit: normaliseUnit(between[3]) };
+
+  const orMore = new RegExp(`^(${NUM})(?: ?(${UNIT}))? or (more|higher|above|greater|less|fewer|lower|below)$`).exec(s);
+  if (orMore) {
+    return { type: 'number', op: /more|higher|above|greater/.test(orMore[3]) ? 'gte' : 'lte', value: Number(orMore[1]), unit: normaliseUnit(orMore[2]) };
+  }
+
+  for (const [rx, op] of CMP_RULES) {
+    const m = rx.exec(s);
+    if (!m) continue;
+    const n = takeNumber(m[1]);
+    if (n && !n.rest) return { type: 'number', op, value: n.value, unit: n.unit };
+    if (op === 'eq' || op === 'ne') { s = m[1]; if (op === 'ne') return { type: 'string', op: 'ne', value: restoreQuotes(s, env.quotes) }; }
+  }
+
+  const n = takeNumber(s);
+  if (n && !n.rest) return { type: 'number', op: 'eq', value: n.value, unit: n.unit };
+
+  s = s.replace(/^(?:that |like |something like |the text |the message |the words? |the label |the value |the title |text |value )/, '');
+  return { type: 'string', value: restoreQuotes(s, env.quotes).trim(), quoted: /qzq\d+qzq/.test(s) };
+}
+
+const TRAILING_ADVERBS = /(?:[, ]+(?:anymore|any more|any longer|yet|too|as well|though|right now|now|here|after that|after this|at all|by default|at this point|by now|immediately|instantly|right away|automatically|again|still|already|for now|initially|at first|in this case|at the moment|currently|either|instead|correctly|properly|successfully|on its own|by itself|at the same time|as before|like before|altogether|completely|entirely|until then|until i do|first))+$/;
+const LEADING_ADVERBS = /^(?:(?:still|now|always|also|then|immediately|instantly|automatically|only|currently|already|again|eventually|initially|at this point|by now|here|first|ultimately|correctly|properly|successfully|either|instead|at least once|in fact) )+/;
+
+const stripTrailing = (s) => s.replace(TRAILING_ADVERBS, '').trim();
+
+// ---------------------------------------------------------------------------
+// Verb classes
+// ---------------------------------------------------------------------------
+
+const V = {
+  goto: ['be taken back to', 'be redirected back to', 'be taken to', 'be redirected to', 'be sent to', 'be brought to',
+    'be navigated to', 'be routed to', 'be moved to', 'be returned to', 'be dropped on', 'be landed on',
+    'take me back to', 'take us back to', 'take the user to', 'take me to', 'take us to', 'bring me to', 'bring us to',
+    'send me to', 'send us to', 'redirect me to', 'redirect us to', 'redirect the user to', 'navigate me to',
+    'lead me to', 'lead to', 'route me to', 'move me to', 'land me on', 'drop me on', 'end up on', 'end up at',
+    'end up in', 'land on', 'land at', 'land in', 'stay on', 'remain on', 'still be on', 'go back to', 'come back to',
+    'get back to', 'return to', 'navigate back to', 'navigate to', 'redirect to', 'route to', 'move to', 'arrive at',
+    'arrive on', 'reach', 'go to', 'be back on', 'be back at', 'be on', 'be at'],
+  appear: ['show up', 'pop up', 'popup', 'come up', 'be displayed', 'be shown', 'be visible', 'be there', 'be present',
+    'open up', 'be rendered', 'be loaded', 'be showing', 'be open', 'be opened', 'be available', 'slide in', 'fade in',
+    'come in', 'be triggered', 'kick in', 'be seen', 'get shown', 'get displayed', 'appear', 'exist', 'open', 'render',
+    'load', 'display', 'show', 'trigger', 'surface', 'expand'],
+  disappear: ['go away', 'be gone', 'be removed', 'be dismissed', 'be closed', 'be hidden', 'fade out', 'fade away',
+    'be cleared', 'slide out', 'close itself', 'close automatically', 'auto close', 'auto dismiss', 'get removed',
+    'get dismissed', 'get closed', 'get cleared', 'get hidden', 'be deleted', 'get deleted', 'time out', 'disappear',
+    'vanish', 'close', 'hide', 'dismiss', 'clear', 'fade', 'collapse', 'leave'],
+  increase: ['go up', 'be higher', 'be more', 'be greater', 'be bigger', 'be incremented', 'get incremented',
+    'be increased', 'get bigger', 'get higher', 'add up', 'increase', 'grow', 'increment', 'rise', 'bump'],
+  decrease: ['go down', 'be lower', 'be less', 'be smaller', 'be decremented', 'be reduced', 'get smaller', 'get lower',
+    'come down', 'decrease', 'drop', 'reduce', 'decrement', 'fall', 'shrink'],
+  same: ['stay the same', 'remain the same', 'be the same', 'be unchanged', 'remain unchanged', 'stay unchanged',
+    'stay as is', 'remain as is', 'stay as it is', 'stay as it was', 'be untouched', 'stay put', 'be preserved',
+    'be retained', 'be kept', 'be as before', 'be same', 'stay same', 'remain same', 'be intact', 'stay intact',
+    'remain intact', 'persist', 'not change', 'not be changed', 'not update', 'not be updated', 'not be affected',
+    'not move', 'not be touched', 'be unaffected'],
+  change: ['be updated', 'be different', 'be refreshed', 'be recalculated', 'get updated', 'be changed', 'get changed',
+    'reflect the change', 'reflect that', 'reflect it', 'reflect this', 'change', 'update', 'refresh', 'recalculate'],
+  succeed: ['go through', 'go ahead', 'be successful', 'be accepted', 'be allowed', 'be saved', 'be submitted', 'be placed',
+    'be processed', 'be created', 'be completed', 'get through', 'get submitted', 'get saved', 'get placed',
+    'get created', 'get processed', 'work fine', 'succeed', 'pass', 'complete', 'submit', 'proceed', 'save'],
+  fail: ['error out', 'be rejected', 'be blocked', 'be denied', 'be prevented', 'be declined', 'not go through',
+    'be stopped', 'be refused', 'not be allowed', 'not be accepted', 'not be submitted', 'not be placed',
+    'not be processed', 'not be saved', 'not be created', 'not succeed', 'not work', 'not pass', 'fail', 'error'],
+  say: ['be equal to', 'be exactly', 'be set to', 'be updated to', 'be changed to', 'be showing', 'be displaying',
+    'be saying', 'be reading', 'come out to', 'come out as', 'come to', 'add up to', 'amount to', 'work out to',
+    'update to', 'change to', 'turn into', 'start with', 'begin with', 'end with', 'tell me', 'show me', 'give me',
+    'say', 'show', 'display', 'read', 'state', 'mention', 'print', 'render', 'list', 'include', 'contain', 'equal',
+    'match', 'give', 'have'],
+  see: ['be presented with', 'be shown', 'be given', 'be seeing', 'be getting', 'see', 'get', 'have', 'find', 'notice',
+    'receive', 'encounter', 'view', 'observe'],
+  be: ['be marked as', 'be marked', 'be set as', 'come back as', 'show as', 'appear as', 'stay as', 'show up as',
+    'be', 'stay', 'remain', 'become', 'get', 'look', 'seem', 'turn', 'keep', 'appear']
+};
+
+function takeVerb(pred, classes) {
+  for (const cls of classes) {
+    for (const v of V[cls]) {
+      if (pred === v) return { cls, verb: v, rest: '' };
+      if (pred.startsWith(v + ' ')) return { cls, verb: v, rest: pred.slice(v.length + 1).trim() };
+    }
+  }
+  return null;
+}
+
+const PERSON = /^(?:i|we|you|user|the user|users|one|customer|the customer|they|a user)$/;
+const EXPLETIVE = /^there$/;
+const PAGEISH = /^(?:it|the page|page|this page|the app|app|the site|site|the screen|screen|the website|website|the ui|ui|the system|system|the application|application|the browser|browser|everything|the form|the view)$/;
+const URL_SUBJ = /^(?:the )?(?:url|address|address bar|path|route|location|current url|page url|browser url|link in the address bar)$/;
+const TITLE_SUBJ = /^(?:the )?(?:page title|tab title|title of the page|document title|window title|browser title|title of the tab|tab name)$/;
+const CONSOLE_SUBJ = /^(?:the )?(?:console|browser console|dev console|logs?|console logs?|js console|javascript console)$/;
+const NET_WORDS = /\b(?:requests?|api|apis|calls?|endpoints?|responses?|server|backend|network|status code|http|xhr|fetch|webhook|payload)\b/;
+// "get" and "delete" are ordinary verbs too, so they only count as HTTP methods next to plumbing words.
+const METHOD = /\b(post|put|patch)\b|\b(get|delete)\b(?= (?:requests?|calls?|api|endpoint|to \/|\/))/;
+
+// ---------------------------------------------------------------------------
+// Expectation constructors
+// ---------------------------------------------------------------------------
+
+function exp(kind, fields) {
+  return { kind, ...fields };
+}
+
+function note(text, why) {
+  return { kind: 'note', why, text };
+}
+
+// ---------------------------------------------------------------------------
+// Clause parsers
+// ---------------------------------------------------------------------------
+
+function parseConsole(clause) {
+  const c = clause;
+  if (!/\b(?:console|javascript|js|exceptions?|uncaught|stack ?trace)\b/.test(c)) return null;
+  if (!/\b(?:errors?|exceptions?|warnings?|clean|empty|clear|nothing|logged|logs?|red|issues?|problems?)\b/.test(c)) return null;
+  const level = /\bwarnings?\b/.test(c) && !/\berrors?\b/.test(c) ? 'warning' : 'error';
+  const negative = /\b(?:no|not|zero|without|clean|empty|clear|nothing|free of|never|any)\b/.test(c);
+  const positive = /\bshould (?:log|throw|show|have|be|print)\b/.test(c) && !negative;
+  return exp('console', { op: positive ? 'some' : 'none', level });
+}
+
+function parseNetwork(clause, env) {
+  const c = clause;
+  const pathLit = /(?:^|\s)(\/[a-z0-9_\-./:{}]+)/.exec(c);
+  const statusMention = /\b(?:status(?: code)?|return|returns|respond|responds|response|code)\b.*\b[1-5]\d\d\b|\b[1-5]\d\d\b.*\b(?:status|response|error|code)\b|\b[1-5]xx\b/.test(c);
+  const getStatus = /\bshould (?:not )?(?:get|receive|see|return|respond with|give|come back with) (?:a |an |the )?(?:http )?(?:status )?(?:code )?(?:of )?[1-5](?:\d\d|xx)\b/.test(c);
+  if (!NET_WORDS.test(c) && !pathLit && !statusMention && !getStatus) return null;
+  // "the error response message should be visible" is about the page, not the wire.
+  if (!NET_WORDS.test(c) && !pathLit && !getStatus && !/\bstatus\b/.test(c)) return null;
+
+  const mm = METHOD.exec(c);
+  const method = mm ? (mm[1] || mm[2]) : undefined;
+  const neg = /\bshould not\b|\bshould never\b|^no\b|\bnot be\b/.test(c);
+
+  // What the request is about: words that are not plumbing.
+  const hintSource = c
+    .replace(/\bshould\b.*$/, (m) => (NET_WORDS.test(c.replace(/\bshould\b.*$/, '')) || pathLit ? '' : m))
+    .replace(/\b(?:should|not|be|the|a|an|to|it|i|we|of|with|from|for|and|that|this|my|any|all|every|no|there)\b/g, ' ')
+    .replace(new RegExp(NET_WORDS.source, 'g'), ' ').replace(/\b(?:post|put|patch|get|delete)\b/g, ' ')
+    .replace(/\b(?:call|calls|called|send|sends|sent|make|makes|made|hit|hits|fire|fires|fired|trigger|triggers|triggered|return|returns|respond|responds|succeed|succeeds|fail|fails|get|gets|receive|status|code|once|twice|times?|only|exactly|successful|successfully|ok|okay|error|errors|failed|go|goes|out|back|come|comes|give|gives|happen|happens|issued|requested|sees?|new|another|second)\b/g, ' ')
+    .replace(/\b[1-5](?:\d\d|xx)\b/g, ' ');
+  const hint = pathLit ? pathLit[1] : squash(hintSource.replace(/\d+/g, ' '));
+  const target = hint ? { phrase: hint, tokens: pathLit ? tokenize(hint) : contentTokens(hint), path: pathLit ? pathLit[1] : undefined } : null;
+  const base = { target, method: method ? method.toUpperCase() : undefined };
+
+  if (/\bno (?:failed|failing|broken) (?:requests?|calls?|api calls?)\b|\bno network errors?\b|\b(?:all|every) (?:requests?|calls?|api calls?) should (?:succeed|pass|be successful|work|be ok|return 200)\b|\bno (?:requests?|calls?) should fail\b|\bnothing should fail\b/.test(c)) {
+    return exp('network', { ...base, target: null, op: 'allOk' });
+  }
+  if (/\bno (?:api |network |http |new |more |extra |additional )?(?:requests?|calls?) should\b|\bshould not (?:make|send|fire|trigger|issue) (?:any|a|an) (?:api |network |http |new |more )?(?:requests?|calls?)\b/.test(c) && !hint) {
+    return exp('network', { ...base, target: null, op: 'none' });
+  }
+
+  const code = /\b([1-5]\d\d)\b/.exec(c);
+  const cls = /\b([1-5])xx\b/.exec(c);
+  const dur = new RegExp(`\\b(?:less than|under|within|below|faster than|in under|in less than) (${NUM}) ?(ms|milliseconds?|seconds?|secs?|s)\\b`).exec(c);
+  if (dur) {
+    const ms = /^(?:ms|milli)/.test(dur[2]) ? Number(dur[1]) : Number(dur[1]) * 1000;
+    return exp('network', { ...base, op: 'duration', value: ms });
+  }
+  if (code && /\b(?:status|return|respond|response|code|get|receive|give|come back|be|with)\b/.test(c)) {
+    return exp('network', { ...base, op: 'status', value: Number(code[1]), negated: neg || undefined });
+  }
+  if (cls) return exp('network', { ...base, op: 'status', value: `${cls[1]}xx`, negated: neg || undefined });
+
+  const times = /\b(once|twice|only once|exactly once|(\d+) times?)\b/.exec(c);
+  if (/\b(?:be called|be sent|be made|be fired|be triggered|be hit|be requested|be issued|go out|happen|fire|call|hit|send|make|trigger)\b/.test(c)) {
+    if (neg) return exp('network', { ...base, op: 'notCalled' });
+    let count;
+    if (times) count = times[2] ? Number(times[2]) : /twice/.test(times[1]) ? 2 : 1;
+    return exp('network', { ...base, op: 'called', value: count });
+  }
+  if (/\b(?:succeed|succeeds|be successful|be ok|be okay|work|pass|go through|return (?:ok|success|successfully)|be fine|complete)\b/.test(c)) {
+    return exp('network', { ...base, op: 'status', value: neg ? 'fail' : 'ok' });
+  }
+  if (/\b(?:fail|fails|error|errors|be rejected|be denied|be refused|be blocked|return an error|time ?out)\b/.test(c)) {
+    return exp('network', { ...base, op: 'status', value: neg ? 'ok' : 'fail' });
+  }
+  return null;
+}
+
+function pagePhrase(s) {
+  return squash(stripTrailing(s)
+    .replace(/^(?:the|a|an|my|our|this|that) /, '')
+    .replace(/ (?:page|screen|view|route|url|section|tab|site|step)$/, ''));
+}
+
+function parseUrlClause(subj, pred, neg, env) {
+  // Subject is the URL itself.
+  if (/^(?:not )?(?:change|update|move)\b/.test(pred) || takeVerb(pred, ['same'])) {
+    const same = Boolean(takeVerb(pred, ['same'])) !== neg;
+    return exp('url', { op: same ? 'unchanged' : 'changed' });
+  }
+  const m = /^(?:be|equal|be equal to|match|contain|include|have|end with|start with|begin with|say|show|read|become|change to|update to)\b ?(.*)$/.exec(pred);
+  if (!m) return null;
+  const verb = pred.slice(0, pred.length - m[1].length).trim();
+  const value = restoreQuotes(stripTrailing(m[1]), env.quotes).replace(/^(?:the |a )/, '');
+  if (!value) return null;
+  let op = 'contains';
+  if (/^(?:be|equal|be equal to|become|change to|update to)$/.test(verb)) op = /^\/|^https?:/.test(value) ? 'equals' : 'contains';
+  if (verb === 'end with') op = 'endsWith';
+  if (verb === 'start with' || verb === 'begin with') op = 'startsWith';
+  return exp('url', { op, value, negated: neg || undefined });
+}
+
+/** "<kind> saying <text>" -> { head, text } */
+function splitSaying(obj) {
+  const m = /^(.*?)\s(?:saying|that says|which says|that said|that reads|reading|stating|that states|with (?:the )?(?:text|message|label|title|content|words?|heading|caption)|telling me|mentioning|containing|that contains|that mentions|which reads|like|with)\s(.+)$/.exec(obj);
+  if (!m) return null;
+  return { head: m[1].trim(), text: m[2].trim() };
+}
+
+const ARTICLE = /^(?:a|an|the|some|any|one|my|our|this|that) /;
+
+/** Object of "should see ..." / "there should be ..." */
+function parseObject(objIn, neg, env, scopePhrase) {
+  let obj = stripTrailing(objIn).replace(/^(?:that |like )/, '');
+  if (!obj) return null;
+
+  let absent = neg;
+  if (/^(?:no|zero|none of the|not any|not a|not an|nothing like) /.test(obj)) {
+    absent = !absent;
+    obj = obj.replace(/^(?:no|zero|none of the|not any|not a|not an|nothing like) /, '');
+  }
+  if (/^(?:nothing|none)$/.test(obj)) return exp('activity', { op: absent ? 'something' : 'nothing' });
+
+  const withScope = (t) => {
+    if (scopePhrase && !t.scope) {
+      t.scope = scopePhrase;
+      t.scopeTokens = contentTokens(scopePhrase);
+      t.head = t.head || t.phrase;
+      t.headTokens = t.headTokens || t.tokens;
+    }
+    return t;
+  };
+
+  // Counts: "3 items", "at least 2 results", "exactly 1 error"
+  const cnt = new RegExp(`^(exactly |only |at least |at most |more than |less than |fewer than |no more than |up to )?(\\d+) (?!${UNIT}\\b)(.+)$`).exec(obj);
+  if (cnt && !absent) {
+    const opMap = { 'at least ': 'gte', 'at most ': 'lte', 'more than ': 'gt', 'less than ': 'lt', 'fewer than ': 'lt', 'no more than ': 'lte', 'up to ': 'lte' };
+    return exp('count', { target: withScope(makeTarget(cnt[3])), op: opMap[cnt[1]] || 'eq', value: Number(cnt[2]) });
+  }
+  const bare = takeNumber(obj);
+  if (bare && !bare.rest && !absent) {
+    return exp('text', { target: scopePhrase ? makeTarget(scopePhrase) : { phrase: 'it', deictic: 'last', tokens: [] }, op: 'eq', value: bare.value, unit: bare.unit, valueType: 'number' });
+  }
+
+  // "a toast saying order placed"
+  const saying = splitSaying(obj);
+  if (saying) {
+    const head = saying.head.replace(ARTICLE, '');
+    const text = restoreQuotes(saying.text, env.quotes);
+    const t = head ? makeTarget(head) : null;
+    if (t && (t.kindOf || /^(?:text|label|words?|line|sentence|string|something|anything)$/.test(head) === false)) {
+      if (/^(?:text|label|words?|line|sentence|string|something|anything)$/.test(head)) {
+        return exp('exists', { op: absent ? 'absent' : 'present', text, target: null });
+      }
+      return exp('exists', { op: absent ? 'absent' : 'present', target: withScope(t), text });
+    }
+    return exp('exists', { op: absent ? 'absent' : 'present', text, target: null });
+  }
+
+  const quoted = /^qzq(\d+)qzq$/.exec(obj);
+  if (quoted) return exp('exists', { op: absent ? 'absent' : 'present', text: env.quotes[Number(quoted[1])], target: null, quoted: true });
+
+  const textOnly = /^(?:the )?(?:text|words?|message|label) (.+)$/.exec(obj);
+  if (textOnly && !splitKind(obj)) {
+    return exp('exists', { op: absent ? 'absent' : 'present', text: restoreQuotes(textOnly[1], env.quotes), target: null });
+  }
+
+  const hadArticle = ARTICLE.test(obj);
+  const t = withScope(makeTarget(obj));
+  if (!t.tokens.length && !t.kindOf && !t.deictic) return null;
+
+  // "no items in the cart" is a count of zero; "no error" is the absence of a kind of thing.
+  if (absent && !t.kindOf && isPlural((t.head || t.phrase).split(' ').pop())) {
+    return exp('count', { target: t, op: 'eq', value: 0 });
+  }
+  return exp('exists', { op: absent ? 'absent' : 'present', target: t, bare: !hadArticle || undefined });
+}
+
+function isPlural(word) {
+  return /s$/.test(word) && stem(word) !== word;
+}
+
+/** Complement of BE-like verbs when the subject is an element. */
+function parseBeComplement(target, compIn, neg, env) {
+  let comp = compIn.replace(LEADING_ADVERBS, '').trim();
+  if (!comp) return null;
+
+  if (/^(?:not |no longer )/.test(comp)) { neg = !neg; comp = comp.replace(/^(?:not |no longer )/, ''); }
+
+  // State words, tried with and without trailing adverbs.
+  for (const candidate of [comp, stripTrailing(comp)]) {
+    const state = lookupState(candidate);
+    if (state) {
+      const op = neg ? STATE_OPPOSITE[state] : state;
+      if (op === 'visible') return exp('exists', { op: 'present', target });
+      if (op === 'hidden') return exp('exists', { op: 'gone', target });
+      return exp('state', { target, op });
+    }
+  }
+  const cleaned = stripTrailing(comp);
+
+  if (/^(?:the same|unchanged|same as before|as before|as it was|untouched|intact)(?: as (?:before|earlier))?$/.test(cleaned)) {
+    return exp('change', { target, op: neg ? 'changed' : 'unchanged' });
+  }
+  if (/^(?:different|updated|changed|refreshed|recalculated|new)$/.test(cleaned)) {
+    return exp('change', { target, op: neg ? 'unchanged' : 'changed' });
+  }
+  if (/^(?:higher|more|greater|bigger|larger|increased)$/.test(cleaned)) return exp('change', { target, op: neg ? 'notIncrease' : 'increase' });
+  if (/^(?:lower|less|smaller|fewer|reduced|decreased)$/.test(cleaned)) return exp('change', { target, op: neg ? 'notDecrease' : 'decrease' });
+
+  if (VISUAL_WORDS.test(cleaned) && cleaned.split(' ').length <= 3) {
+    return note(null, 'EXPECT checks behaviour and content, not colours or styling yet');
+  }
+
+  // "should be clickable" style adjectives handled above; now values.
+  let val = parseValue(cleaned, env);
+  if (!val) return null;
+  if (val.type === 'empty') return exp('state', { target, op: neg ? 'filled' : 'empty' });
+  if (val.type === 'number') {
+    const op = neg ? CMP_FLIP[val.op] : val.op;
+    return exp('text', { target, op, value: val.value, value2: val.value2, unit: val.unit, valueType: 'number' });
+  }
+  // A label keeps all its words: "Pay now" must not lose "now".
+  val = parseValue(stripTrailingForValue(comp), env) || val;
+  const out = exp('text', { target, op: neg || val.op === 'ne' ? 'ne' : 'equals', value: val.value, valueType: 'string', quoted: val.quoted || undefined });
+  // "the total should be the same as the subtotal": the value may name another element.
+  const ref = /^(?:the same as |same as |equal to |identical to )?(?:the|my|its|their) (.+)$/.exec(String(val.value).toLowerCase());
+  if (ref && !val.quoted) out.valueRef = makeTarget(ref[1]);
+  return out;
+}
+
+function parseSayComplement(target, verb, restIn, neg, env, subjIsPage) {
+  let rest = restIn.replace(LEADING_ADVERBS, '').trim();
+  if (!rest) return null;
+
+  // "have focus", "have an error", "have 2 items", "have the value abc"
+  if (verb === 'have') {
+    if (/^(?:the )?focus$/.test(stripTrailing(rest))) return exp('state', { target, op: neg ? 'blurred' : 'focused' });
+    const hv = /^(?:a |the )?(?:value|text|label|title|content|placeholder)(?: of)? (.+)$/.exec(rest);
+    if (hv) rest = hv[1];
+  }
+
+  // Counting: "the cart should have 2 items", "the list should show 3 results".
+  // "The badge should say 2 items" is about the words on the badge, so it stays a text check.
+  const textual = /^(?:say|read|state|mention|print|tell me|be saying|be reading)$/.test(verb);
+  const cnt = new RegExp(`^(exactly |only |at least |at most |more than |less than |fewer than |no more than |up to )?(\\d+) (?!${UNIT}\\b)([a-z].*)$`).exec(stripTrailing(rest));
+  if (cnt && !/^(?:of|out of|percent)\b/.test(cnt[3])) {
+    const opMap = { 'at least ': 'gte', 'at most ': 'lte', 'more than ': 'gt', 'less than ': 'lt', 'fewer than ': 'lt', 'no more than ': 'lte', 'up to ': 'lte' };
+    if (textual) {
+      let top = opMap[cnt[1]] || 'eq';
+      if (neg) top = CMP_FLIP[top];
+      return exp('text', { target, op: top, value: Number(cnt[2]), valueType: 'number', literal: `${cnt[2]} ${cnt[3]}` });
+    }
+    const counted = makeTarget(cnt[3]);
+    if (target && !target.deictic && target.phrase) {
+      counted.scope = target.phrase; counted.scopeTokens = target.allTokens || target.tokens;
+      counted.head = counted.head || counted.phrase; counted.headTokens = counted.headTokens || counted.tokens;
+    }
+    let op = opMap[cnt[1]] || 'eq';
+    if (neg) op = CMP_FLIP[op];
+    return exp('count', { target: counted, op, value: Number(cnt[2]), literal: `${cnt[2]} ${cnt[3]}`, on: target || undefined });
+  }
+
+  // "show an error", "display a spinner", "show no errors", "have an error message saying x"
+  const lead = /^(?:a|an|the|some|any|no|zero|one) /.exec(rest);
+  if (lead) {
+    const noun = rest.slice(lead[0].length);
+    const saying = splitSaying(noun);
+    const head = saying ? saying.head : stripTrailing(noun);
+    const k = splitKind(head);
+    const negLead = /^(?:no|zero) /.test(rest);
+    if (k || subjIsPage) {
+      const t = makeTarget(head);
+      if (target && !subjIsPage && !target.deictic && target.phrase) {
+        t.scope = target.phrase; t.scopeTokens = target.allTokens || target.tokens;
+        t.head = t.phrase; t.headTokens = t.tokens;
+      }
+      const absent = neg !== negLead;
+      if (t.tokens.length || t.kindOf) {
+        return exp('exists', {
+          op: absent ? 'absent' : 'present', target: t,
+          text: saying ? restoreQuotes(saying.text, env.quotes) : undefined
+        });
+      }
+    }
+  }
+
+  const val = parseValue(verb === 'say' || verb === 'read' || verb === 'state' || verb === 'mention' || verb === 'print' || verb === 'tell me'
+    ? rest : stripTrailingForValue(rest), env);
+  if (!val) return null;
+  if (val.type === 'empty') return exp('state', { target, op: neg ? 'filled' : 'empty' });
+  if (val.type === 'number') {
+    const op = neg ? CMP_FLIP[val.op] : val.op;
+    return exp('text', { target, op, value: val.value, value2: val.value2, unit: val.unit, valueType: 'number' });
+  }
+  let op = 'contains';
+  if (/^(?:equal|be equal to|be exactly|match|be set to|be updated to|be changed to|update to|change to|turn into)$/.test(verb)) op = 'equals';
+  if (verb === 'start with' || verb === 'begin with') op = 'startsWith';
+  if (verb === 'end with') op = 'endsWith';
+  if (neg) op = op === 'equals' ? 'ne' : 'notContains';
+  const out = exp('text', { target, op, value: val.value, valueType: 'string', quoted: val.quoted || undefined });
+  const ref = op === 'equals' ? /^(?:the|my|its|their) (.+)$/.exec(String(val.value).toLowerCase()) : null;
+  if (ref && !val.quoted) out.valueRef = makeTarget(ref[1]);
+  return out;
+}
+
+// Values keep their words ("pay now"), but a few sentence-final adverbs are never part of a label.
+function stripTrailingForValue(s) {
+  return s.replace(/[, ]+(?:anymore|any more|any longer|as well|though|right away|at all|after that|after this|at this point|by now)$/, '').trim();
+}
+
+/** Parse "<subject> should <predicate>". Returns an array of expectations/notes. */
+function parseShould(clause, env) {
+  const idx = (' ' + clause + ' ').indexOf(' should ');
+  let subj = clause.slice(0, Math.max(0, idx)).trim().replace(/[, ]+$/, '');
+  let pred = clause.slice(idx + 'should '.length).trim();
+  if (clause.startsWith('should ')) { subj = ''; pred = clause.slice(7).trim(); }
+
+  let neg = false;
+  const stripNeg = () => {
+    const m = /^(?:not|never|no longer|not ever|by no means)\b ?/.exec(pred);
+    if (m) { neg = !neg; pred = pred.slice(m[0].length).trim(); return true; }
+    return false;
+  };
+  stripNeg();
+  pred = pred.replace(LEADING_ADVERBS, '').trim();
+  stripNeg();
+  pred = pred.replace(/^(?:be able to|be allowed to) (see|find|view|notice|read)\b/, '$1');
+  if (!pred) return [note(clause, 'incomplete sentence')];
+
+  // "no errors should appear", "nothing should happen", "none of the items should be selected"
+  if (/^(?:no|zero|none of the) /.test(subj)) { neg = !neg; subj = subj.replace(/^(?:no|zero|none of the) /, ''); }
+  if (/^(?:nothing|none|no one)$/.test(subj)) {
+    if (/^(?:happen|change|be different|move|update|be updated|be affected|occur|be triggered|fire|be sent|reload|break)\b/.test(pred)) {
+      return [exp('activity', { op: neg ? 'something' : 'nothing' })];
+    }
+    if (/^(?:fail|break|error)\b/.test(pred)) return [exp('network', { target: null, op: 'allOk' })];
+    return [exp('activity', { op: 'nothing' })];
+  }
+  if (/^(?:everything|all of it|the rest)$/.test(subj) && takeVerb(pred, ['same'])) return [exp('activity', { op: 'nothing' })];
+
+  // Console
+  if (CONSOLE_SUBJ.test(subj) || parseConsole(clause)) {
+    const c = parseConsole(clause) || exp('console', { op: /\b(?:clean|empty|clear)\b/.test(pred) !== neg ? 'none' : 'some', level: 'error' });
+    return [c];
+  }
+  // Network
+  const net = parseNetwork(clause, env);
+  if (net) return [net];
+
+  // URL / title subjects
+  if (URL_SUBJ.test(subj)) {
+    const u = parseUrlClause(subj, pred, neg, env);
+    if (u) return [u];
+  }
+  if (TITLE_SUBJ.test(subj)) {
+    const m = /^(?:be|say|show|read|contain|include|equal|match|become|change to|update to|display|have)\b ?(.*)$/.exec(pred);
+    if (m && m[1]) {
+      const verb = pred.slice(0, pred.length - m[1].length).trim();
+      const value = restoreQuotes(stripTrailingForValue(m[1]), env.quotes);
+      const op = /^(?:be|equal|become|change to|update to)$/.test(verb) ? 'equals' : 'contains';
+      return [exp('title', { op, value, negated: neg || undefined })];
+    }
+  }
+
+  const isPerson = PERSON.test(subj) || subj === '';
+  const isThere = EXPLETIVE.test(subj);
+  const isPage = PAGEISH.test(subj);
+
+  // A number as the subject is a count: "3 items should be in the cart", "2 errors should appear".
+  const ns = /^(exactly |only |at least |at most |more than |less than |fewer than )?(\d+) (.+)$/.exec(subj);
+  if (ns && !new RegExp(`^${UNIT}\\b`).test(ns[3])) {
+    const place = /^(?:be|appear|show up|be shown|be listed|be displayed|be visible|be there|be present|exist|show|display|remain|stay|be left|be added)\b ?(.*)$/.exec(pred);
+    if (place) {
+      const complement = stripTrailing(place[1]);
+      const where = /^(?:in|on|inside|within|under|at) (?:the |my )?(.+)$/.exec(complement);
+      if (where || !complement || /^(?:visible|shown|listed|displayed|there|present|left|remaining|showing)$/.test(complement)) {
+        const opMap = { 'at least ': 'gte', 'at most ': 'lte', 'more than ': 'gt', 'less than ': 'lt', 'fewer than ': 'lt' };
+        let op = opMap[ns[1]] || 'eq';
+        if (neg) op = CMP_FLIP[op];
+        return [exp('count', { target: makeTarget(where ? `${ns[3]} in ${where[1]}` : ns[3]), op, value: Number(ns[2]) })];
+      }
+    }
+  }
+
+  // Navigation: "I should be on the checkout page", "it should take me to the cart"
+  const go = takeVerb(pred, ['goto']);
+  if (go && go.rest && (isPerson || isPage || /\b(?:take|bring|send|redirect|navigate|lead|route|land|drop|move)\b/.test(go.verb))) {
+    const dest = pagePhrase(go.rest);
+    if (/^(?:same|current|this|that)(?: page| screen)?$|^here$|^where i (?:am|was)$/.test(dest) || /^(?:the )?(?:same|current|this) (?:page|screen)/.test(go.rest)) {
+      return [exp('url', { op: neg ? 'changed' : 'unchanged' })];
+    }
+    if (dest) {
+      const literal = /^(?:\/|https?:)/.test(dest);
+      return [exp('url', { op: literal ? 'contains' : 'on', value: restoreQuotes(dest, env.quotes), negated: neg || undefined })];
+    }
+  }
+  if ((isPage || isPerson) && /^(?:reload|refresh|navigate|redirect|leave|navigate away|go anywhere|go elsewhere|move away|change pages?|jump)\b/.test(pred)) {
+    return [exp('url', { op: neg ? 'unchanged' : 'changed', reload: /^(?:reload|refresh)/.test(pred) || undefined })];
+  }
+  if (isPage && /^(?:change|update|move|be different|be affected)$/.test(stripTrailing(pred)) && neg) return [exp('activity', { op: 'nothing' })];
+  if (isPage && takeVerb(pred, ['same']) && !neg) return [exp('activity', { op: 'nothing' })];
+
+  // "I should (not) be able to click pay"
+  const able = /^be (?:able|allowed|permitted) to (.+)$/.exec(pred);
+  if (able && (isPerson || isPage)) {
+    const act = new RegExp(`^(${ACTION_VERBS.join('|')})(?:(?: on| into| in| the)* (.+))?$`).exec(stripTrailing(able[1]));
+    if (act) {
+      // "click the checkout button" names the control; "pay" or "add to cart" *is* the control.
+      const pointing = /^(?:double click|right click|click|press|tap|hit|push|select|choose|pick|type|enter|input|fill|fill in|fill out|write|open|close|check|uncheck|tick|untick|toggle|switch|hover|focus|scroll|edit|change|update|clear)$/.test(act[1]);
+      const phrase = act[2] ? (pointing ? act[2] : `${act[1]} ${act[2]}`) : act[1];
+      return [exp('state', { target: makeTarget(phrase), op: neg ? 'disabled' : 'enabled', via: act[1] })];
+    }
+    return [note(clause, 'could not tell which element this is about')];
+  }
+
+  // "I should see ...", "there should be ..."
+  if (isPerson) {
+    const see = takeVerb(pred, ['see']);
+    if (see && see.rest) {
+      const o = parseObject(see.rest, neg, env);
+      if (o) return [o];
+    }
+    const outcomeP = takeVerb(pred, ['succeed', 'fail']);
+    if (outcomeP) return [exp('outcome', { op: (outcomeP.cls === 'succeed') !== neg ? 'success' : 'failure' })];
+  }
+  if (isThere) {
+    const m = /^(?:be|exist|appear|show up|come up)\b ?(.*)$/.exec(pred);
+    if (m && m[1]) {
+      // "there should be an error under the email field"
+      const o = parseObject(m[1], neg, env);
+      if (o) return [o];
+    }
+  }
+
+  // From here on the subject names something on the page (or is "it"/"this").
+  const target = isPage && subj !== 'it' ? null : makeTarget(subj || 'it');
+  const subjIsPage = isPage;
+
+  if (!subj && !isPerson) return [note(clause, 'no subject')];
+
+  // Vague predicates
+  if (VAGUE_WORDS.test(pred)) {
+    return [note(clause, 'too vague to check automatically - say what should be visible, enabled, or equal to what')];
+  }
+
+  // Change over time
+  for (const cls of ['same', 'increase', 'decrease', 'change']) {
+    const v = takeVerb(pred, [cls]);
+    if (!v) continue;
+    const by = new RegExp(`^by (${NUM})(?: ?(${UNIT}))?$`).exec(stripTrailing(v.rest));
+    const to = new RegExp(`^to (${NUM})(?: ?(${UNIT}))?$`).exec(stripTrailing(v.rest));
+    if (to) return [exp('text', { target: target || makeTarget('it'), op: 'eq', value: Number(to[1]), unit: normaliseUnit(to[2]), valueType: 'number' })];
+    if (v.rest && !by && !TRAILING_ADVERBS.test(' ' + v.rest) && cls !== 'same') break; // "change to X" etc. handled as text below
+    if (subjIsPage && (cls === 'same' || cls === 'change')) {
+      return [exp('activity', { op: (cls === 'same') !== neg ? 'nothing' : 'something' })];
+    }
+    let op = cls === 'same' ? 'unchanged' : cls === 'change' ? 'changed' : cls;
+    if (neg) op = { unchanged: 'changed', changed: 'unchanged', increase: 'notIncrease', decrease: 'notDecrease' }[op];
+    return [exp('change', { target: target || makeTarget('it'), op, by: by ? Number(by[1]) : undefined })];
+  }
+
+  // Disappear / appear
+  const dis = takeVerb(pred, ['disappear']);
+  if (dis && (!dis.rest || TRAILING_ADVERBS.test(' ' + dis.rest) || /^(?:after|when|once|on|by|in|within|automatically)\b/.test(dis.rest))) {
+    if (subjIsPage) return [note(clause, 'could not tell which element this is about')];
+    return [exp('exists', { op: neg ? 'present' : 'gone', target })];
+  }
+  const app = takeVerb(pred, ['appear']);
+  const SAYING = /^(?:saying|that says|which says|reading|stating|telling me|with (?:the )?(?:text|message|label|title|words?)) (.+)$/;
+  if (app && !subjIsPage && (!app.rest || SAYING.test(app.rest) || TRAILING_ADVERBS.test(' ' + app.rest) || /^(?:after|when|once|on|by|in|within|automatically|at(?! least| most)|under|below|above|next)\b/.test(app.rest))) {
+    const saying = app.rest ? SAYING.exec(app.rest) : null;
+    return [exp('exists', { op: neg ? 'absent' : 'present', target, text: saying ? restoreQuotes(saying[1], env.quotes) : undefined })];
+  }
+
+  // Outcomes: "the payment should fail", "the order should go through"
+  const outcome = takeVerb(pred, ['fail', 'succeed']);
+  if (outcome && (!outcome.rest || TRAILING_ADVERBS.test(' ' + outcome.rest) || /^(?:with|because|when|if|and)\b/.test(outcome.rest))) {
+    const withError = /^with (?:a |an |the )?(.+)$/.exec(outcome.rest || '');
+    const success = (outcome.cls === 'succeed') !== neg;
+    const out = [exp('outcome', { op: success ? 'success' : 'failure', about: subjIsPage ? undefined : subj })];
+    if (withError && splitKind(withError[1])) out.push(exp('exists', { op: 'present', target: makeTarget(stripTrailing(withError[1])) }));
+    return out;
+  }
+
+  // "X should say/show/contain/have V"
+  const say = takeVerb(pred, ['say']);
+  if (say && say.rest) {
+    const r = parseSayComplement(target, say.verb, say.rest, neg, env, subjIsPage);
+    if (r) {
+      if (r.kind === 'text' && subjIsPage) {
+        // "it should say order placed": "it" is the app, so look for that text anywhere on the page.
+        // "it should say 2" is too loose for that; it means the thing just used or pointed at.
+        if (r.valueType === 'string') {
+          return [exp('exists', { op: /^(?:ne|notContains)$/.test(r.op) ? 'absent' : 'present', text: String(r.value), target: null, quoted: r.quoted })];
+        }
+        r.target = makeTarget('it');
+      }
+      return [r];
+    }
+  }
+
+  // "X should be/stay/remain ..."
+  const be = takeVerb(pred, ['be']);
+  if (be && be.rest) {
+    if (subjIsPage && subj !== 'it') {
+      const o = parseObject(be.rest, neg, env);
+      if (o && o.kind === 'exists' && (o.target?.kindOf || o.text)) return [o];
+    }
+    const r = parseBeComplement(target || makeTarget('it'), be.rest, neg, env);
+    if (r) {
+      if (r.kind === 'note') return [note(clause, r.why)];
+      return [r];
+    }
+  }
+
+  // Bare "should appear" for page-ish subjects is meaningless; everything else is a note.
+  return [note(clause, 'could not turn this into a check')];
+}
+
+/** No modal and no verb: "cart count 2", "pay button disabled", "no error", "error toast". */
+function parseElliptical(clauseIn, env) {
+  let c = stripTrailing(clauseIn.trim());
+  if (!c) return [];
+
+  const consoleExp = parseConsole(c);
+  if (consoleExp) return [consoleExp];
+  const net = parseNetwork(c, env);
+  if (net) return [net];
+
+  if (/^(?:nothing|no change|no changes|nothing happens|nothing changes)$/.test(c)) return [exp('activity', { op: 'nothing' })];
+
+  const no = /^(?:no|zero|not|without|not any|not a|not an|never) (.+)$/.exec(c);
+  if (no) {
+    const o = parseObject(no[1], true, env);
+    if (o) return [o];
+  }
+
+  // "on the checkout page", "checkout page"
+  const onPage = /^(?:on|at|in) (?:the |my )?(.+?) (?:page|screen|view|route)$/.exec(c) || /^(?:the |my )?(.+?) (?:page|screen)$/.exec(c);
+  if (onPage) return [exp('url', { op: 'on', value: onPage[1] })];
+
+  // "2 items in the cart"
+  const cnt = new RegExp(`^(\\d+) (?!${UNIT}\\b)([a-z].*)$`).exec(c);
+  if (cnt) return [exp('count', { target: makeTarget(cnt[2]), op: 'eq', value: Number(cnt[1]) })];
+
+  // "cart count 2", "total 300 rupees", "total = 300"
+  const tv = new RegExp(`^(.+?) (?:=|==|equals?|as|to|at)? ?(${NUM})(?: ?(${UNIT}))?$`).exec(c);
+  if (tv && contentTokens(tv[1]).length) {
+    return [exp('text', { target: makeTarget(tv[1]), op: 'eq', value: Number(tv[2]), unit: normaliseUnit(tv[3]), valueType: 'number' })];
+  }
+
+  // "pay button disabled", "terms checkbox not checked", "modal closed"
+  const words = c.split(' ');
+  for (let k = Math.min(4, words.length - 1); k >= 1; k--) {
+    const suffix = words.slice(-k).join(' ');
+    let prefix = words.slice(0, -k).join(' ');
+    let state = lookupState(suffix);
+    if (!state) continue;
+    if (/ not$/.test(' ' + prefix)) { state = STATE_OPPOSITE[state]; prefix = prefix.replace(/ ?not$/, ''); }
+    if (!contentTokens(prefix).length && !DEICTIC_ALONE.test(prefix)) continue;
+    const t = makeTarget(prefix);
+    if (state === 'visible') return [exp('exists', { op: 'present', target: t })];
+    if (state === 'hidden') return [exp('exists', { op: 'gone', target: t })];
+    return [exp('state', { target: t, op: state })];
+  }
+  const unchanged = /^(.+?) (?:unchanged|the same|same|untouched)$/.exec(c);
+  if (unchanged) return [exp('change', { target: makeTarget(unchanged[1]), op: 'unchanged' })];
+
+  const quoted = /^qzq(\d+)qzq$/.exec(c);
+  if (quoted) return [exp('exists', { op: 'present', text: env.quotes[Number(quoted[1])], target: null, quoted: true })];
+
+  // "an error", "success toast", "the cart drawer"
+  const o = parseObject(c, false, env);
+  if (o && o.kind === 'exists') {
+    const t = o.target;
+    if (o.text || t?.kindOf) return [o];
+    if (t && t.tokens.length && t.tokens.length <= 4 && env.explicit) return [{ ...o, weak: true }];
+  }
+  return [note(clauseIn, 'could not turn this into a check')];
+}
+
+function parseClause(clauseIn, env) {
+  const { s: stripped, stripped: hadLeadIn } = stripLeadIns(clauseIn);
+  const { s, mood } = canonicalize(stripped);
+  const clauseEnv = { ...env, explicit: env.explicit || hadLeadIn };
+  let out;
+  if (/(?:^| )should /.test(s + ' ')) out = parseShould(s, clauseEnv);
+  else out = parseElliptical(s, clauseEnv);
+  for (const e of out) {
+    if (e.kind === 'note' && !e.text) e.text = clauseIn;
+    e.mood = e.mood || mood;
+    e.source = clauseIn;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Sentence level: conditions ("when I click pay, ..."), contrasts, conjunctions
+// ---------------------------------------------------------------------------
+
+const COND_KW = '(?:when|whenever|once|after|as soon as|if|upon|on|while|every time|each time|the moment|by)';
+const COND_START = new RegExp(`^(${COND_KW}) (?:(?:i|we|you|the user|user|someone) )?(?:(?:have|has|had) )?((?:${ACTION_VERBS.join('|')})(?:ed|d|ing|s|es|ping|ting|ging)?)\\b`);
+
+/**
+ * Split "when I click pay, it should show an error" into the condition and the main clause.
+ * Returns { cond: { keyword, tense, phrase } | null, main }.
+ */
+function extractCondition(sentence) {
+  const m = COND_START.exec(sentence);
+  if (!m) {
+    // Trailing form: "it should show an error when I click pay"
+    // Free-text values ("it should say click here when ready") must not be cut in half.
+    const tail = new RegExp(`^(.*\\bshould\\b.*?),? (${COND_KW}) (?:(?:i|we|you|the user|user) )?(?:(?:have|has|had) )?((?:${ACTION_VERBS.join('|')})(?:ed|d|ing|s)?)\\b (.+)$`).exec(sentence);
+    if (tail && !/\bshould (?:not )?(?:say|read|state|mention|print|tell)\b/.test(tail[1])) {
+      return { cond: buildCond(tail[2], tail[3], tail[4]), main: tail[1].trim() };
+    }
+    return { cond: null, main: sentence };
+  }
+  const afterVerb = sentence.slice(m[0].length);
+  let boundary = -1;
+  const comma = afterVerb.search(/,\s*(?:then\s+)?/);
+  const modal = MODAL_RX.exec(afterVerb);
+  if (comma !== -1 && (!modal || comma < modal.index)) boundary = comma;
+  else if (modal) {
+    // No comma: the main clause starts at the last subject-starter before the modal.
+    const before = afterVerb.slice(0, modal.index);
+    const starters = [...before.matchAll(/(?:^|\s)(?:then |and )?(?=(?:i|we|it|there|this|that|nothing|everything|the|a|an|my|no|these|those) )/g)];
+    if (starters.length) boundary = starters[starters.length - 1].index;
+  }
+  if (boundary === -1) return { cond: null, main: sentence };
+  const condRest = afterVerb.slice(0, boundary).trim();
+  const main = afterVerb.slice(boundary).replace(/^[,\s]+(?:then\s+)?/, '').replace(/^(?:then|and) /, '').trim();
+  if (!main) return { cond: null, main: sentence };
+  return { cond: buildCond(m[1], m[2], condRest), main };
+}
+
+function buildCond(keyword, verbForm, rest) {
+  const past = /(?:ed|d)$/.test(verbForm) && !ACTION_VERBS.includes(verbForm);
+  const gerund = /ing$/.test(verbForm);
+  let tense = 'present';
+  if (past || (gerund && /^(?:after|upon|on|by)$/.test(keyword))) tense = 'past';
+  const base = ACTION_VERBS.find((v) => verbForm === v || verbForm.startsWith(v.replace(/e$/, ''))) || verbForm;
+  return { keyword, tense, verb: base, phrase: squash(rest.replace(/^(?:on|the|in|into|at|to) /, '')), tokens: contentTokens(rest) };
+}
+
+// A fragment that starts with a verb continues the previous clause: "... and say hello".
+const PRED_START = new RegExp(`^(?:not |no longer |never |still |also )*(?:${[...V.be, ...V.say, ...V.appear, ...V.disappear, ...V.increase, ...V.decrease, ...V.same, ...V.change, ...V.goto, ...V.see, ...V.fail, ...V.succeed].sort((a, b) => b.length - a.length).join('|')})\\b`);
+
+const NOT_TAIL = /^(.*?)(?:,| and| but)? (?:instead of|rather than|and not|but not|as opposed to) (.+)$/;
+const COMMA_NOT_TAIL = /^(.*?), not (.+)$/;
+const BARE_NOT_TAIL = /^(.*?[a-z0-9]) not (.+)$/;
+const VERBAL_BEFORE_NOT = /\b(?:should|do|does|did|is|are|was|were|can|could|will|would|must|be|may|might|has|have|had|am|or|if|but|and|been|being|shall)$/;
+
+function splitNotTail(sentence) {
+  let m = NOT_TAIL.exec(sentence) || COMMA_NOT_TAIL.exec(sentence);
+  if (!m) {
+    const b = BARE_NOT_TAIL.exec(sentence);
+    if (b && !VERBAL_BEFORE_NOT.test(b[1]) && b[2].split(' ').length <= 4 && !hasModal(b[2])) m = b;
+  }
+  if (!m || !m[1].trim() || !m[2].trim()) return null;
+  if (hasModal(m[2])) return null;
+  // "visible and not disabled" continues the predicate; it is not "X instead of Y".
+  const tail = m[2].trim();
+  if (lookupState(stripTrailing(tail)) || PRED_START.test(tail)) return null;
+  return { main: m[1].trim(), tail };
+}
+
+const INDICATIVE_VERB = new RegExp(`\\b(?:is|are|was|were|does|did|has|have|${Object.keys(THIRD_PERSON).join('|')})\\b`);
+
+/**
+ * Split a sentence into clauses. Each clause is { text, inherit?, bare?, observation? }:
+ *   inherit      - a predicate with no subject ("... and enabled"); takes the previous subject
+ *   observation  - what the speaker saw, stated before what they expected ("it shows 1, it should be 2")
+ */
+function splitConjunctions(sentence) {
+  const pieces = sentence.split(/\s*(?:,\s*and\s+also|,\s*and\s+then|,\s*and|,\s*also|,\s*but|;|,|\band also\b|\band then\b|\band\b|\balso\b|\bplus\b|\bas well as\b|\bbut\b)\s*/).map((p) => p.trim()).filter(Boolean);
+  if (pieces.length <= 1) return [{ text: sentence }];
+
+  // "between 2 and 5" must not be split.
+  if (/\bbetween \S+(?: \S+)? and \S+/.test(sentence) && pieces.length === 2) return [{ text: sentence }];
+
+  const anyModal = pieces.some(hasModal);
+  const clauses = [];
+  let pendingSubject = [];
+  for (const p of pieces) {
+    if (hasModal(p) || /^(?:i|we) (?:expect|expected|want)\b|^expect\b|^there (?:is|are)\b/.test(p)) {
+      // Compound subject collected so far: "name and email should be empty".
+      clauses.push({ text: [...pendingSubject, p].join(' and ') });
+      pendingSubject = [];
+    } else if (clauses.length && PRED_START.test(p)) {
+      clauses.push({ text: p, inherit: true });
+    } else if (clauses.length && lookupState(stripTrailing(p.replace(/^(?:not|never|no longer) /, '')))) {
+      clauses.push({ text: p, inherit: true, bare: true });
+    } else if (anyModal && !clauses.length) {
+      if (INDICATIVE_VERB.test(p)) clauses.push({ text: p, observation: true });
+      else pendingSubject.push(p);
+    } else {
+      clauses.push({ text: p });
+    }
+  }
+  if (pendingSubject.length) clauses.push({ text: pendingSubject.join(' and ') });
+  return clauses;
+}
+
+function subjectOf(clause) {
+  const { s } = canonicalize(stripLeadIns(clause).s);
+  const idx = (' ' + s + ' ').indexOf(' should ');
+  if (idx <= 0) return null;
+  return s.slice(0, idx).trim();
+}
+
+const PRONOUN_SUBJ = /^(?:it|this|that|they|these|those)$/;
+const QUESTION = /^(?:why|how come|what is|what happened|what the|is it|does it|did it|is this|is that|is there|are there|shall i|should i|can i|could i|do i|did i|am i|how is|how does|how did|how do|where is|where did|where are|who|which one|wait)\b/;
+// "... because the form is empty", "... until I fill the form": context, not part of the check.
+const REASON_TAIL = /[, ]+(?:because|since|as long as|until|unless|so that|given that|even though|even if|although|considering|cause|coz|cuz) (?:i|we|it|the|this|that|there|my|no|a|an|all|you|nothing|they|its|every|each)\b.*$/;
+const REASON_LEAD = /^(?:because|since|given that|considering that|even though|although|as) (?:i|we|it|the|this|that|there|my|no|a|an|all|you|nothing|they)\b[^,]*,\s*/;
+
+function parseSentence(sentenceIn, env) {
+  const results = [];
+  const { s: lead0, stripped: hadLeadIn } = stripLeadIns(sentenceIn);
+  if (QUESTION.test(lead0) && !/\bexpect/.test(lead0)) {
+    return [{ kind: 'note', text: sentenceIn, why: 'sounds like a question or an observation - say what you expected to happen', source: sentenceIn, mood: 'elliptical' }];
+  }
+  let lead = lead0.replace(REASON_LEAD, '');
+  const reasonCut = lead.replace(REASON_TAIL, '').trim();
+  if (reasonCut && reasonCut !== lead && (hasModal(reasonCut) || !hasModal(lead))) lead = reasonCut;
+
+  const { cond, main: afterCond } = extractCondition(lead);
+  let sentence = stripLeadIns(afterCond).s;
+  const sentEnv = { ...env, explicit: hadLeadIn || /\bexpect/.test(sentenceIn) };
+
+  // Contrast: "it shows 1 but it should show 2" -> keep the expectation, remember the subject.
+  let inheritedSubject = null;
+  const contrast = /^(.*?)[, ]+(?:but|however|whereas|although|though|while|yet)[, ]+(.*)$/.exec(sentence);
+  if (contrast) {
+    const [, a, b] = contrast;
+    const aExp = hasModal(a) || /\bexpect/.test(a);
+    const bExp = hasModal(b) || /\bexpect/.test(b);
+    if (!aExp && bExp) {
+      const { s: ca } = canonicalize(a);
+      const i = (' ' + ca + ' ').indexOf(' should ');
+      inheritedSubject = i > 0 ? ca.slice(0, i).trim() : null;
+      sentence = b.trim();
+    } else if (aExp && !bExp && /^(?:it |this |that |i |we )?(?:actually |currently |instead |now |still |only )*(?:is|are|shows?|says?|displays?|does|has|did|was|goes|stays|seems|appears|remains|get|got|see|saw)\b/.test(b)) {
+      sentence = a.trim();
+    }
+  }
+
+  // "an error, not success"
+  let notTail = null;
+  const nt = splitNotTail(sentence);
+  if (nt) { sentence = nt.main; notTail = nt.tail; }
+
+  const clauses = splitConjunctions(sentence);
+  let lastSubject = null;
+  for (let i = 0; i < clauses.length; i++) {
+    const cl = clauses[i];
+    let text = cl.text;
+
+    // "the cart shows 1, it should be 2": the first half is what was seen. Keep its subject
+    // for the pronoun in the second half and do not treat it as an expectation.
+    if (cl.observation) {
+      const next = clauses[i + 1];
+      const nextSubj = next ? subjectOf(next.text) : null;
+      if (nextSubj && PRONOUN_SUBJ.test(nextSubj)) {
+        const seenSubj = subjectOf(text);
+        if (seenSubj && !PRONOUN_SUBJ.test(seenSubj)) inheritedSubject = seenSubj;
+        continue;
+      }
+    }
+
+    if (cl.inherit && lastSubject) {
+      let frag = text.replace(/^should /, '');
+      if (cl.bare) {
+        const nm = /^(?:not|never|no longer) /.exec(frag);
+        if (nm) frag = frag.slice(nm[0].length);
+        text = `${lastSubject} should ${nm ? 'not ' : ''}be ${frag}`;
+      } else {
+        text = `${lastSubject} should ${frag}`;
+      }
+    } else if (inheritedSubject) {
+      const canon = canonicalize(stripLeadIns(text).s).s;
+      if (/^(?:it|this|that|they) should\b/.test(canon)) text = canon.replace(/^(?:it|this|that|they) should/, `${inheritedSubject} should`);
+    }
+
+    for (const e of parseClause(text, sentEnv)) results.push(e);
+    const subj = subjectOf(text);
+    if (subj && !PERSON.test(subj) && !EXPLETIVE.test(subj)) lastSubject = subj;
+  }
+
+  if (notTail) {
+    const first = results.find((e) => e.kind !== 'note');
+    if (first && first.kind === 'exists' && first.op === 'present') {
+      const t = makeTarget(stripTrailing(notTail).replace(ARTICLE, ''));
+      if (t.tokens.length || t.kindOf) results.push({ kind: 'exists', op: 'absent', target: t, mood: first.mood, source: `not ${notTail}` });
+    } else if (first && first.kind === 'outcome') {
+      // "it should fail, not succeed" adds nothing.
+    } else if (first) {
+      first.insteadOf = restoreQuotes(notTail, env.quotes);
+    }
+  }
+
+  if (cond) for (const e of results) e.cond = cond;
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// Describing an expectation before it has been resolved against a page
+// ---------------------------------------------------------------------------
+
+const OP_WORDS = { eq: 'is', ne: 'is not', gt: 'is more than', gte: 'is at least', lt: 'is less than', lte: 'is at most', approx: 'is about' };
+
+function targetLabel(t) {
+  if (!t) return 'the page';
+  if (t.deictic && !t.tokens?.length) return t.deictic === 'pointer' ? 'the element you pointed at' : 'the element you just used';
+  const ord = t.ordinal ? (t.ordinal === -1 ? 'last ' : `#${t.ordinal} `) : '';
+  return `${ord}"${t.phrase}"`;
+}
+
+function unitSuffix(u) {
+  if (!u) return '';
+  if (u === '%') return '%';
+  return ` ${u}`;
+}
+
+/** One line saying how EXPECT understood the sentence. */
+export function describeExpectation(e) {
+  switch (e.kind) {
+    case 'text': {
+      const tl = targetLabel(e.target);
+      if (e.valueType === 'number') {
+        if (e.op === 'between') return `${tl} is between ${e.value} and ${e.value2}${unitSuffix(e.unit)}`;
+        return `${tl} ${OP_WORDS[e.op] || 'is'} ${e.value}${unitSuffix(e.unit)}`;
+      }
+      const verb = { equals: 'says', contains: 'contains', notContains: 'does not contain', ne: 'does not say', startsWith: 'starts with', endsWith: 'ends with' }[e.op] || 'says';
+      return `${tl} ${verb} "${truncate(e.value, 60)}"`;
+    }
+    case 'state': return `${targetLabel(e.target)} is ${STATE_WORDS[e.op] || e.op}`;
+    case 'exists': {
+      const what = e.target ? (e.target.kindOf && !e.target.tokens.length ? KIND_NOUN[e.target.kindOf] : targetLabel(e.target)) : 'the text';
+      const where = e.target?.scope && e.target.kindOf ? ` for "${e.target.scope}"` : '';
+      const txt = e.text ? ` "${truncate(e.text, 60)}"` : '';
+      if (e.op === 'present') return `${what}${e.target ? (txt ? ` saying${txt}` : '') : txt}${where} is shown`;
+      if (e.op === 'absent') return `${what}${e.target ? (txt ? ` saying${txt}` : '') : txt}${where} is not shown`;
+      return `${what}${where} goes away`;
+    }
+    case 'count': {
+      const cmp = { eq: 'exactly', gte: 'at least', lte: 'at most', gt: 'more than', lt: 'fewer than', ne: 'not' }[e.op] || 'exactly';
+      const scope = e.target.scope ? ` in "${e.target.scope}"` : '';
+      return `${cmp} ${e.value} × "${e.target.head || e.target.phrase}"${scope}`;
+    }
+    case 'url':
+      if (e.op === 'on') return `${e.negated ? 'not on' : 'on'} the "${e.value}" page`;
+      if (e.op === 'unchanged') return e.reload ? 'the page does not reload' : 'stays on the same page';
+      if (e.op === 'changed') return e.reload ? 'the page reloads' : 'navigates to another page';
+      return `URL ${e.negated ? 'does not ' : ''}${{ contains: 'contains', equals: 'is', endsWith: 'ends with', startsWith: 'starts with' }[e.op]} "${e.value}"`;
+    case 'title': return `page title ${e.negated ? 'does not ' : ''}${e.op === 'equals' ? 'is' : 'contains'} "${e.value}"`;
+    case 'console': return e.op === 'none' ? `no console ${e.level}s` : `a console ${e.level} is logged`;
+    case 'network': {
+      const what = e.target ? `"${e.target.phrase}" request` : 'request';
+      const m = e.method ? `${e.method} ` : '';
+      if (e.op === 'allOk') return 'no request fails';
+      if (e.op === 'none') return 'no request is sent';
+      if (e.op === 'notCalled') return `${m}${what} is not sent`;
+      if (e.op === 'called') return `${m}${what} is sent${e.value ? ` ${e.value === 1 ? 'once' : `${e.value} times`}` : ''}`;
+      if (e.op === 'duration') return `${m}${what} takes under ${e.value} ms`;
+      const v = e.value === 'ok' ? 'succeeds' : e.value === 'fail' ? 'fails' : `${e.negated ? 'does not return' : 'returns'} ${e.value}`;
+      return `${m}${what} ${v}`;
+    }
+    case 'change': {
+      const w = { increase: 'goes up', decrease: 'goes down', unchanged: 'stays the same', changed: 'changes', notIncrease: 'does not go up', notDecrease: 'does not go down' }[e.op];
+      return `${targetLabel(e.target)} ${w}${e.by !== undefined ? ` by ${e.by}` : ''}`;
+    }
+    case 'activity': return e.op === 'nothing' ? 'nothing changes' : 'something changes';
+    case 'outcome': return e.op === 'success' ? `${e.about ? `"${e.about}"` : 'the action'} succeeds` : `${e.about ? `"${e.about}"` : 'the action'} fails`;
+    default: return e.text || '';
+  }
+}
+
+const CONFIDENCE = { modal: 0.9, indicative: 0.72, elliptical: 0.62 };
+
+/**
+ * Parse one utterance.
+ * @param {string} raw            what was said (or typed)
+ * @returns {{ raw, normalized, lang, expectations: object[] }}
+ */
+export function parseUtterance(raw) {
+  const original = squash(raw);
+  if (!original) return { raw: original, normalized: '', lang: 'en', expectations: [] };
+
+  const { s: protectedText, quotes } = protectQuotes(original);
+  let text = preprocess(protectedText);
+  let lang = 'en';
+  if (HINGLISH_MARKERS.test(text)) {
+    const h = hinglishToEnglish(text);
+    if (h && h !== text) { text = h; lang = 'hinglish'; }
+  }
+  text = foldAmounts(wordsToNumbers(text));
+
+  const env = { quotes };
+  const expectations = [];
+  for (const sentence of splitSentences(text)) {
+    for (const e of parseSentence(sentence, env)) expectations.push(e);
+  }
+
+  // If one sentence produced both checks and "could not parse" fragments, the fragments are noise.
+  const real = expectations.filter((e) => e.kind !== 'note');
+  const kept = real.length ? real.concat(expectations.filter((e) => e.kind === 'note' && e.why && /vague|colours/.test(e.why))) : expectations.slice(0, 1);
+
+  kept.forEach((e, i) => {
+    e.index = i;
+    if (e.kind === 'note') {
+      e.text = restoreQuotes(e.text || original, quotes);
+      e.confidence = 0;
+      e.understood = '';
+    } else {
+      // Speech has no reliable capitalisation, so comparisons ignore case; but showing
+      // "Welcome back" the way it was said reads better than "welcome back".
+      if (typeof e.value === 'string' && !e.quoted && e.kind !== 'url' && e.kind !== 'network') e.value = recase(e.value, original);
+      if (typeof e.text === 'string' && !e.quoted) e.text = recase(e.text, original);
+      e.confidence = (CONFIDENCE[e.mood] ?? 0.6) - (e.weak ? 0.2 : 0);
+      e.understood = describeExpectation(e);
+    }
+    if (e.source) e.source = restoreQuotes(e.source, quotes);
+  });
+
+  return { raw: original, normalized: restoreQuotes(text, quotes), lang, expectations: kept };
+}
+
+/** Find `value` in what was originally said, ignoring case and spacing, and return it as spoken. */
+function recase(value, original) {
+  if (!value || value.length > 160) return value;
+  const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Same words, any spacing: "welcome back" -> "Welcome back".
+  let m = new RegExp(value.trim().split(/\s+/).map(esc).join('\\s+'), 'i').exec(original);
+  if (m) return m[0];
+  // Words the pre-processor joined: "signin" -> "sign in".
+  if (/^[a-z0-9 ]+$/i.test(value)) {
+    m = new RegExp(value.replace(/\s+/g, '').split('').map(esc).join('[\\s\\-]*'), 'i').exec(original);
+    if (m) return m[0];
+  }
+  return value;
+}
+
+export { stem as _stem };

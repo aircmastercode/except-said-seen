@@ -1,0 +1,18 @@
+{
+  "name": "expect-said-seen",
+  "version": "0.1.0",
+  "private": true,
+  "description": "EXPECT - Said ≠ Seen. Speak what you expect while you reproduce a bug; get a verified bug report and a failing test.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node --test tests/unit/*.test.js",
+    "test:e2e": "playwright test",
+    "test:all": "npm test && npm run test:e2e"
+  }
+}
