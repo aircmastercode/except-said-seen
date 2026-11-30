@@ -1147,7 +1147,7 @@
       '<div class="hud" hidden data-state="rec">' +
         '<div class="panel verdict" hidden><div class="mark"></div><div class="body"><div class="said"></div><div class="seen"></div><div class="more"></div></div></div>' +
         '<div class="panel heard" hidden></div>' +
-        '<div class="panel capture" hidden><textarea rows="1" aria-label="Say what you expect" placeholder="Say what you expect - dictate with Wispr Flow, or type and press Enter"></textarea>' +
+        '<div class="panel capture" hidden><textarea rows="1" aria-label="Say what you expect" placeholder="Speak with Wispr Flow: it types here. Or type, then press Enter"></textarea>' +
           '<div class="sub"><span class="tip"></span><span>Enter to add · Esc to cancel</span></div></div>' +
         '<div class="pill"><span class="dot"></span><span class="time">00:00</span><button class="mic" title="Say what you expect">' + MIC_SVG + '</button><span class="hint"></span></div>' +
       '</div>' +
@@ -1193,9 +1193,8 @@
   function setHint() {
     if (!hud) return;
     var mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-    hud.hint.innerHTML = canTalk()
-      ? 'Tap <b>Ctrl</b> then dictate with Wispr Flow · or hold <b>' + (mac ? 'Option' : 'Alt') + '</b> to talk'
-      : 'Tap <b>Ctrl</b>, then dictate with Wispr Flow or type';
+    hud.hint.innerHTML = 'Tap <b>Ctrl</b>, then hold <b>' + (mac ? 'Fn' : 'Ctrl+Win') + '</b> and speak with <b>Wispr Flow</b>' +
+      (useWisprApi() ? ' · or hold <b>' + (mac ? 'Option' : 'Alt') + '</b> (Wispr Flow API)' : '');
     hud.tip.textContent = mac ? 'Hold Fn and speak (Wispr Flow)' : 'Hold Ctrl+Win and speak (Wispr Flow)';
   }
 
@@ -1220,7 +1219,7 @@
   function resetArmTimer() {
     if (!armed) return;
     if (armed.timer) nativeClearTimeout(armed.timer);
-    armed.timer = nativeSetTimeout(safe(function () { if (armed && !hud.input.value.trim()) disarm(true); }), 20000);
+    armed.timer = nativeSetTimeout(safe(function () { if (armed && !hud.input.value.trim()) disarm(true); }), 45000);
   }
 
   /** Give the capture field focus so dictation (or typing) lands in EXPECT, not in the app. */
@@ -1263,7 +1262,8 @@
     submitUtterance({ text: text, t0: a.dictated ? undefined : a.t0, t1: now(), source: a.dictated ? 'dictation' : 'typed', pointer: a.pointer });
   }
 
-  // --- Browser microphone (Web Speech API), for machines without Wispr Flow ---
+  // --- Browser microphone (Web Speech API) ---
+  // Switched off: the server sends voice: 'wispr', so voice input is Wispr Flow only.
   function startListening(how) {
     if (!SR || listening || !S.recording) return;
     buildHud();
@@ -1454,7 +1454,7 @@
 
   // --- Hotkeys -------------------------------------------------------------
   //   Ctrl (tap)          arm the capture field, then dictate with Wispr Flow or type
-  //   Alt / Option (hold) push-to-talk with the browser microphone
+  //   Alt / Option (hold) push-to-talk through the Wispr Flow API (only with WISPR_API_KEY set)
   //   Fn, Ctrl+Opt, Ctrl+Win  Wispr Flow's own shortcuts: when the browser reports them,
   //                       arm at once so dictation needs no extra key
   var hk = { ctrlAt: 0, ctrlClean: false, altAt: 0, altTimer: null, altActive: false };
@@ -1504,15 +1504,26 @@
   window.addEventListener('mousedown', safe(function (e) { hk.ctrlClean = false; if (!inHud(e)) cancelAlt(); }), true);
   window.addEventListener('blur', safe(function () { hk.ctrlClean = false; cancelAlt(); }));
 
-  // --- "Expect ..." dictated straight into one of the app's own fields ------
-  // Wispr Flow needs a focused text field. If the focus is in the app and what arrives starts
-  // with "expect", it was meant for EXPECT: take it, and leave the app's field untouched.
+  // --- Dictation that arrives without the capture field being open ----------
+  // Wispr Flow delivers what was said as a paste at the focus.
+  //   - In one of the app's own text fields, a sentence starting with "expect" was meant for
+  //     EXPECT: take it, and keep it out of the app's field.
+  //   - With no text field focused, a pasted sentence has nowhere to go in the app, so it is
+  //     dictation for EXPECT. The event itself is left alone: an app that handles paste still sees it.
+  function looksSpoken(text) {
+    var t = String(text).trim();
+    return /\s/.test(t) && !/[\r\n\t]/.test(t) && !/https?:\/\/|[{}<>=;]/.test(t) && t.split(/\s+/).length <= 60;
+  }
   window.addEventListener('paste', safe(function (e) {
     if (!S.recording || inHud(e) || S.config.wakeWord === false) return;
     var text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
-    if (!text || text.length > 400 || !WAKE.test(text)) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
+    if (!text || text.length > 400) return;
+    if (WAKE.test(text)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    } else if (isTextEntry(eventTarget(e)) || isTextEntry(deepActive()) || !looksSpoken(text)) {
+      return;
+    }
     submitUtterance({ text: squash(text), t1: now(), source: 'dictation', pointer: pointerDesc() });
   }), true);
   window.addEventListener('beforeinput', safe(function (e) {

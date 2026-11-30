@@ -64,6 +64,7 @@ test('the main screen is served, with no keys and no .env', async () => {
   assert.equal(status.voice.wisprFlow.status, 'ready');
   assert.equal(status.voice.wisprFlow.needsKey, false);
   assert.equal(status.voice.wisprApi.status, 'key not set');
+  assert.equal(status.voice.browserMic, undefined, 'voice input is Wispr Flow; no other recogniser is offered');
   assert.equal(status.llm.status, 'key not set');
   assert.ok(status.xray.demo.files > 10, 'the demo shop source was scanned at start-up');
 });

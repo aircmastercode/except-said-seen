@@ -101,7 +101,7 @@
   <h2>Problem and solution: how it works</h2>
   <h1>Three records of the same moment.</h1>
   <div class="trio">
-    <div class="card said"><h3>Said</h3><p>Your words, by Wispr Flow dictation, the browser microphone or the keyboard, turned into checkable expectations.</p></div>
+    <div class="card said"><h3>Said</h3><p>Your words, dictated with Wispr Flow and turned into checkable expectations. Typing is there to correct them.</p></div>
     <div class="card seen"><h3>Seen</h3><p>A recorder inside the app: every action, what was on screen and when, each request and its status, each console error.</p></div>
     <div class="card coded"><h3>Coded</h3><p>An X-ray of the repository: which lines set that value, sent that request, showed that message.</p></div>
   </div>
@@ -183,14 +183,13 @@ await soft(page.getByTestId('cart-count'),
 
 <section>
   <h2>What it depends on</h2>
-  <h1 style="font-size: 36px;">The core needs no voice service, no AI model and no key.</h1>
+  <h1 style="font-size: 36px;">Voice comes from Wispr Flow. Everything after the words is its own code.</h1>
   <div class="points">
-    <p><b>Required: Node.js and a web browser.</b> Understanding the sentence, finding the element it names and deciding the verdict are ordinary code in this repository: about 5,500 lines of JavaScript with no runtime packages. It runs on the user's machine, works offline, and costs nothing per use.</p>
-    <p><b>Voice tool: the Wispr Flow desktop app (optional).</b> The user dictates with their own Flow, and EXPECT takes the text Flow types. If Flow becomes costly or stops working: hold Option to use the browser's speech recognition, or type. Nothing else changes.</p>
-    <p><b>Voice tool: the browser's speech recognition (optional).</b> The Web Speech API in Chrome, Edge and Safari. Free, no key. If it stops working: Wispr Flow or typing.</p>
-    <p><b>Voice service: the Wispr Flow API (optional, off until a key is set).</b> Transcribes held-key audio with the app's own vocabulary as context. If it becomes costly or stops working: remove the key. The app shows "key not set" and the two voice tools above remain.</p>
+    <p><b>Voice tool: Wispr Flow, the voice input, used by default.</b> The user dictates with the Wispr Flow desktop app, and EXPECT takes the text Flow types at the moment it lands. This needs no key. If Flow becomes costly or stops working: the field it types into is an ordinary text field, so the keyboard, or any other dictation tool that types into a field, fills it the same way. The checking, the report and the test do not change.</p>
+    <p><b>Voice service: the Wispr Flow API (optional, off until a key is set).</b> Hold Option to talk, and the audio is transcribed with the app's own vocabulary as context. If it becomes costly or stops working: remove the key. The app shows "key not set", and dictation through the Flow app remains.</p>
     <p><b>AI model: none is required.</b> An OpenAI-compatible model can be switched on with a key, only to rephrase a sentence the parser cannot read. It never decides a verdict. If it becomes costly or stops working: point it at another provider, or switch it off. Such sentences are then kept in the report as notes.</p>
     <p><b>Other services: GitHub (optional),</b> only to download a public repository for the X-ray. If it is unavailable: scan a local folder instead. Playwright is needed only by someone who runs the exported test.</p>
+    <p><b>To run: Node.js and a web browser.</b> Understanding the sentence, finding the element it names and deciding the verdict are ordinary code in this repository: about 5,500 lines of JavaScript with no runtime packages. It runs on the user's machine and costs nothing per use.</p>
   </div>
   <div class="foot"><span class="brand"><span class="mark"></span>EXPECT</span><span>9</span></div>
 </section>
@@ -227,7 +226,7 @@ await soft(page.getByTestId('cart-count'),
   <div class="nums">
     <div class="num"><b>7 of 7</b><span>bugs seeded in the demo shop caught in a real browser, and confirmed gone on the fixed build</span></div>
     <div class="num"><b>187</b><span>phrasings in the parser's test table, each reviewed by hand</span></div>
-    <div class="num"><b>93 + 16</b><span>unit tests and browser tests, driving the real studio and recorder</span></div>
+    <div class="num"><b>93 + 18</b><span>unit tests and browser tests, driving the real studio and recorder</span></div>
     <div class="num"><b>0</b><span>keys, services or runtime dependencies needed to run it</span></div>
   </div>
   <div class="cols" style="grid-template-columns: 1.25fr 1fr; gap: 30px;">
@@ -247,9 +246,9 @@ await soft(page.getByTestId('cart-count'),
   <div class="cols">
     <ul>
       <li><b>Tap Ctrl, then dictate with Flow.</b> EXPECT gives Flow a field inside the app under test, takes the text as it lands, submits it, and returns focus to where you were.</li>
-      <li><b>Or just start with "expect…".</b> A dictated sentence that begins with "expect" is taken by EXPECT and kept out of the app's own fields.</li>
+      <li><b>Or skip the tap.</b> With no text field focused, whatever Flow types is taken by EXPECT. In one of the app's own fields, start with "expect…" and it is kept out of that field.</li>
       <li><b>Optional Wispr Flow API key:</b> hold Option to talk; the audio is transcribed with your app's vocabulary and the text on screen as context.</li>
-      <li>No Flow? The browser microphone and the keyboard work the same way.</li>
+      <li>No Flow on this machine? Type the sentence. The guided demo needs neither.</li>
     </ul>
     <div class="card">
       <h2 style="margin-bottom: 10px;">Try it</h2>

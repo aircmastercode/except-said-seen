@@ -44,12 +44,11 @@ function statusOf(ctx) {
     proxy: { enabled: true, host: 'app.localhost', port: config.proxyPort || null, target: state.targetLabel || null },
     demo: { path: '/shop/', name: 'Tapri demo shop' },
     voice: {
-      wisprFlow: { status: 'ready', needsKey: false, note: 'Dictate with the Wispr Flow desktop app; EXPECT catches the text. No key needed.' },
-      browserMic: { status: 'ready', needsKey: false, note: 'Built into Chrome, Edge and Safari on localhost or HTTPS.' },
+      wisprFlow: { status: 'ready', needsKey: false, note: 'The voice input. Dictate with the Wispr Flow desktop app; EXPECT takes the text Flow types. No key needed.' },
       typed: { status: 'ready', needsKey: false },
       wisprApi: config.wisprApiKey
         ? { status: 'ready', needsKey: true, note: 'Hold Option (Alt) in the app under test and talk: the audio is transcribed by the Wispr Flow API with this app\'s vocabulary as context.' }
-        : { status: 'key not set', needsKey: true, env: 'WISPR_API_KEY', note: 'Optional. Set WISPR_API_KEY to transcribe through the Wispr Flow API with your app\'s vocabulary as context.' }
+        : { status: 'key not set', needsKey: true, env: 'WISPR_API_KEY', note: 'Optional. Set WISPR_API_KEY to also talk by holding Option: the audio is transcribed by the Wispr Flow API with your app\'s vocabulary as context.' }
     },
     llm: llmStatus(config),
     xray: { demo: demo ? demo.summary().stats : null, demoName: demo ? demo.name : null, user: user ? { name: user.name, stats: user.summary().stats, source: user.source } : null },

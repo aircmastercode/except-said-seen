@@ -23,7 +23,7 @@ export const api = {
   create: (body) => request('POST', '/api/sessions', { ...body, t: Date.now() }),
   stop: (id) => request('POST', `/api/sessions/${id}/stop`, { t: Date.now() }),
   remove: (id) => request('DELETE', `/api/sessions/${id}`),
-  say: (id, text) => request('POST', `/api/sessions/${id}/utterances`, { text, t1: Date.now(), sentAt: Date.now(), source: 'typed' }),
+  say: (id, text, source = 'typed') => request('POST', `/api/sessions/${id}/utterances`, { text, t1: Date.now(), sentAt: Date.now(), source }),
   edit: (id, uid, text) => request('PATCH', `/api/sessions/${id}/utterances/${uid}`, { text }),
   unsay: (id, uid) => request('DELETE', `/api/sessions/${id}/utterances/${uid}`),
   markdown: (id) => request('GET', `/api/sessions/${id}/report.md`),

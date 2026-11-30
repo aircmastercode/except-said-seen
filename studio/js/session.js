@@ -77,7 +77,7 @@ export function mountSession(root, id, ctx) {
         h('h2', {}, 'Record your own app with one line'),
         h('p', {}, 'Add this as the first script in your app\'s <head>, then open your app in another tab. While this recording is running, everything you do there shows up here.'),
         h('pre', {}, snippet),
-        h('p', { class: 'dim' }, 'In your app: tap Ctrl and dictate with Wispr Flow, hold Option to use the browser microphone, or call __EXPECT__.say("...") from the console.')));
+        h('p', { class: 'dim' }, 'In your app: tap Ctrl, then dictate with Wispr Flow. From the console: __EXPECT__.say("...").')));
       return;
     }
     frame = h('iframe', { class: 'app-frame', src, title: 'App under test', allow: 'microphone; clipboard-read; clipboard-write' });
@@ -282,12 +282,12 @@ export function mountSession(root, id, ctx) {
     const input = h('input', { class: 'say-input', placeholder: 'Type or dictate what you expect, then Enter', 'aria-label': 'Add an expectation', autocomplete: 'off' });
     const understood = h('div', { class: 'understood' });
     let pasteTimer = null;
-    const submit = async () => {
+    const submit = async (source = 'typed') => {
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
       understood.textContent = '';
-      try { await api.say(id, text); } catch (err) { alertBar(err.message); }
+      try { await api.say(id, text, source); } catch (err) { alertBar(err.message); }
     };
     input.addEventListener('input', (e) => {
       const text = input.value.trim();
@@ -300,13 +300,14 @@ export function mountSession(root, id, ctx) {
       // Dictation arrives as one paste; add it without another keypress.
       if (e.inputType === 'insertFromPaste' || e.inputType === 'insertFromDictation') {
         clearTimeout(pasteTimer);
-        pasteTimer = setTimeout(submit, 800);
+        pasteTimer = setTimeout(() => submit('dictation'), 800);
       }
     });
     clear(composer,
       h('div', { class: 'voice-help' },
         icon('mic', 14),
-        h('span', {}, 'In the app: tap ', h('kbd', {}, 'Ctrl'), ' then dictate with Wispr Flow (hold ', h('kbd', {}, mac ? 'Fn' : 'Ctrl+Win'), '), or hold ', h('kbd', {}, mac ? 'Option' : 'Alt'), ' for the browser mic.')),
+        h('span', {}, 'Voice is Wispr Flow. Tap ', h('kbd', {}, 'Ctrl'), ', then hold ', h('kbd', {}, mac ? 'Fn' : 'Ctrl+Win'), ' and say what you expect.',
+          ctx.status.voice.wisprApi.status === 'ready' ? [' Or hold ', h('kbd', {}, mac ? 'Option' : 'Alt'), ' to talk through the Wispr Flow API.'] : null)),
       h('form', { class: 'say-form', onsubmit: (e) => { e.preventDefault(); clearTimeout(pasteTimer); submit(); } },
         input,
         h('button', { class: 'btn primary', type: 'submit' }, 'Add')),
@@ -381,6 +382,17 @@ export function mountSession(root, id, ctx) {
     tap.clean = false;
   };
   const onPointer = () => { tap.clean = false; };
+  // Wispr Flow delivers what was said as a paste at the focus. With the focus out here and no
+  // text field selected, that sentence is for EXPECT.
+  const onPaste = (e) => {
+    if (!view || !view.recording || run) return;
+    if (e.target && e.target.closest && e.target.closest('input, textarea, [contenteditable=""], [contenteditable="true"]')) return;
+    const text = (e.clipboardData ? e.clipboardData.getData('text/plain') : '').replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 400 || !/\s/.test(text) || /https?:\/\/|[{}<>=;]/.test(text)) return;
+    e.preventDefault();
+    api.say(id, text, 'dictation').catch((err) => alertBar(err.message));
+  };
+  document.addEventListener('paste', onPaste, true);
   window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('keyup', onKeyUp, true);
   window.addEventListener('mousedown', onPointer, true);
@@ -390,6 +402,7 @@ export function mountSession(root, id, ctx) {
     window.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('keyup', onKeyUp, true);
     window.removeEventListener('mousedown', onPointer, true);
+    document.removeEventListener('paste', onPaste, true);
     if (run) run.cancelled = true;
     if (closeStream) closeStream();
     if (timer) clearInterval(timer);

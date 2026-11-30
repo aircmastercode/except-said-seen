@@ -79,15 +79,13 @@ export function mountStart(root, ctx) {
   } }, xrayInput, xrayBtn);
 
   // ---- voice and keys --------------------------------------------------------
-  const browserMic = (window.SpeechRecognition || window.webkitSpeechRecognition) && window.isSecureContext;
   const line = (name, state, note, ok) => h('li', {},
     h('span', { class: `dot ${ok ? 'ok' : 'off'}` }),
     h('div', {}, h('b', {}, name), h('span', { class: `state ${ok ? 'ok' : 'off'}` }, state), h('div', { class: 'dim small' }, note)));
   const voice = h('ul', { class: 'status-list' },
-    line('Wispr Flow', 'ready, no key', 'Dictate with the desktop app. In the app under test, tap Ctrl and speak; EXPECT catches what Flow types.', true),
-    line('Browser microphone', browserMic ? 'ready, no key' : 'not available here', browserMic ? 'Hold Option (Alt) in the app under test and talk.' : 'Needs Chrome, Edge or Safari on localhost or HTTPS. Wispr Flow and typing still work.', Boolean(browserMic)),
-    line('Typing', 'always works', 'Type an expectation in the side panel while recording.', true),
-    line('Wispr Flow API', status.voice.wisprApi.status, status.voice.wisprApi.status === 'ready' ? 'Server-side transcription with this app\'s vocabulary as context.' : 'Optional. Set WISPR_API_KEY to enable server-side transcription.', status.voice.wisprApi.status === 'ready'),
+    line('Wispr Flow', 'ready, no key', 'The voice input. While recording, tap Ctrl in the app under test, then hold Flow\'s key (Fn) and say what you expect. EXPECT takes the text Flow types and checks it.', true),
+    line('Wispr Flow API', status.voice.wisprApi.status, status.voice.wisprApi.status === 'ready' ? 'Hold Option in the app under test and talk: the audio is transcribed by the Wispr Flow API with this app\'s vocabulary as context.' : 'Optional. Set WISPR_API_KEY to also talk by holding Option, transcribed by the Wispr Flow API with your app\'s vocabulary as context.', status.voice.wisprApi.status === 'ready'),
+    line('Typing', 'always works', 'To correct a sentence, or when Wispr Flow is not installed.', true),
     line('LLM assist', status.llm.status, status.llm.status === 'ready' ? `Rephrases sentences the parser cannot read (${status.llm.model}). It never decides a verdict.` : 'Optional. EXPECT parses and judges without any model. Set LLM_API_KEY to rephrase unusual sentences.', status.llm.status === 'ready'));
 
   // ---- recent recordings ------------------------------------------------------

@@ -91,6 +91,34 @@ test('a dictated "expect ..." sentence is taken when nothing on the page has foc
   expect(check).toMatchObject({ said: 'Expect the cart count to be one', source: 'dictation', status: 'match' });
 });
 
+test('with no text field focused, a dictated sentence needs neither the Ctrl tap nor the word "expect"', async ({ page, expectApp }) => {
+  const session = await recordShop(page, expectApp);
+  await page.getByTestId('add-samosa').click();            // the focus is on a button now, not on a text field
+  await copy(page, 'The cart count should be one.');
+  await page.keyboard.press(PASTE);
+  await expect(page.locator('expect-hud .verdict')).toHaveAttribute('data-status', 'match');
+
+  // In one of the app's own text fields, the same kind of sentence belongs to the app.
+  const search = page.getByTestId('search');
+  await search.focus();
+  await copy(page, 'The cart count should be two.');
+  await page.keyboard.press(PASTE);
+  await expect(search).toHaveValue('The cart count should be two.');
+
+  const checks = checksOf(await stopAndAnalyze(expectApp, session.id));
+  expect(checks.map((c) => [c.said, c.source, c.status])).toEqual([['The cart count should be one.', 'dictation', 'match']]);
+});
+
+test('voice is Wispr Flow only: with no Wispr Flow API key, holding Option starts no other recogniser', async ({ page, expectApp }) => {
+  await recordShop(page, expectApp);
+  await expect(page.locator('expect-hud .hint')).toContainText('speak with Wispr Flow');
+  await expect(page.locator('expect-hud .hint')).not.toContainText('Option');
+  await page.keyboard.down('Alt');
+  await page.waitForTimeout(500);
+  await expect(page.locator('expect-hud .hud')).not.toHaveAttribute('data-state', 'listening');
+  await page.keyboard.up('Alt');
+});
+
 test('Escape cancels an armed capture and restores focus; typing in the HUD is never recorded as an app action', async ({ page, expectApp }) => {
   const session = await recordShop(page, expectApp);
   const search = page.getByTestId('search');

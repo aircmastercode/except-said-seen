@@ -57,7 +57,7 @@ export async function handleExpect(req, res, { hub, settings, config, state }) {
   // Push-to-talk audio from the page -> Wispr Flow API -> text. Only with WISPR_API_KEY set.
   if (route === 'transcribe' && req.method === 'POST') {
     if (!config || !config.wisprApiKey) {
-      sendJSON(res, 501, { error: 'WISPR_API_KEY is not set', code: 'key-not-set', hint: 'Dictate with the Wispr Flow app, use the browser microphone, or type instead.' }, CORS);
+      sendJSON(res, 501, { error: 'WISPR_API_KEY is not set', code: 'key-not-set', hint: 'Dictate with the Wispr Flow app, or type instead.' }, CORS);
       return true;
     }
     const body = await readJSON(req, 30 * 1024 * 1024);

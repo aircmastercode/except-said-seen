@@ -54,8 +54,10 @@ function trackTunnels(server) {
   return server;
 }
 
+// Voice input is Wispr Flow: its desktop app by default, its API when WISPR_API_KEY is set.
+// (voice: 'wispr' keeps the browser's own speech recogniser switched off.)
 export function createExpect(config, { log = () => {} } = {}) {
-  const settings = { recorder: { hotkeys: true, wakeWord: true, autoCommit: true, cursor: true, voice: 'auto', lang: '' } };
+  const settings = { recorder: { hotkeys: true, wakeWord: true, autoCommit: true, cursor: true, voice: 'wispr', lang: '' } };
   const state = { target: config.target, targetLabel: config.target, maps: { demo: null, user: null } };
 
   // The demo shop's source is in the image, so its X-ray is ready before the first recording.

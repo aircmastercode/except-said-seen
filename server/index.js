@@ -22,7 +22,7 @@ app.start().then(() => {
   ];
   lines.push(`  Your app    http://app.${host}:${config.port}   (any other app, proxied with the recorder added)`);
   lines.push('');
-  lines.push(`  Voice       Wispr Flow dictation, browser microphone or typing - no key needed`);
+  lines.push(`  Voice       Wispr Flow dictation (typing to correct) - no key needed`);
   lines.push(`  Wispr API   ${config.wisprApiKey ? 'ready' : 'key not set (optional: WISPR_API_KEY)'}`);
   lines.push(`  LLM assist  ${config.llmApiKey ? `ready (${config.llmModel})` : 'key not set (optional: LLM_API_KEY)'}`);
   lines.push(`  X-ray       ${app.state.maps.demo ? `${app.state.maps.demo.files.size} source files of the demo shop scanned` : 'no source scanned'}`);

@@ -105,6 +105,19 @@ test('typing an expectation in the side panel checks it against the app in the f
   await expect(page.locator('.timeline .entry.say').nth(1).locator('.check.match')).toBeVisible();
   await expect(page.locator('.timeline .entry.say').nth(1)).toContainText('Dictated');
 
+  // With the focus out here in the studio and no field selected, dictation is caught as well.
+  await page.locator('.tabs button', { hasText: 'Timeline' }).click();
+  await page.evaluate(() => navigator.clipboard.writeText('The cart count should be one.'));
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+V' : 'Control+V');
+  await expect(page.locator('.timeline .entry.say').nth(2).locator('.check.match')).toBeVisible();
+  await expect(page.locator('.timeline .entry.say').nth(2)).toContainText('Dictated');
+
+  // The app fills the window while recording by hand (no run bar above it).
+  const frame = await page.locator('.app-frame').boundingBox();
+  const viewport = page.viewportSize();
+  expect(frame.height).toBeGreaterThan(viewport.height * 0.8);
+  await expect(page.locator('.composer')).toContainText('Voice is Wispr Flow');
+
   await page.getByRole('button', { name: 'Stop and build the report' }).click();
   await expect(page.locator('.session')).toHaveAttribute('data-mode', 'review');
   await expect(page.locator('.report-head h1')).toHaveText('"Cart count" badge shows 1 instead of 3');

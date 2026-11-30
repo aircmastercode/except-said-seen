@@ -55,14 +55,14 @@ While you reproduce a bug your hands and eyes are busy. Your voice is not. What 
 
 ## Using your voice
 
-All of these work with no key. Use whichever is to hand; they can be mixed in one recording.
+Voice input is [Wispr Flow](https://wisprflow.ai). EXPECT has no speech engine of its own: Flow turns what you say into text, and EXPECT takes that text the moment it lands and checks it against the page. No key is needed.
 
 | Way | How | Notes |
 |---|---|---|
-| **Wispr Flow** (desktop app) | In the app under test, tap `Ctrl`. A small field opens at the bottom of the page. Dictate with Flow's own shortcut. | EXPECT recognises the inserted text as dictation, submits it without another keypress, and gives focus back to where you were. A word that was mis-heard is reported, not hidden ("heard card, matched cart"). |
-| Wispr Flow, hands on the app | Start the sentence with "expect ...". | A dictated sentence that begins with "expect" is taken by EXPECT even if one of the app's own fields has focus; the app's field is left untouched. |
-| Browser microphone | Hold `Option` (`Alt`) and talk. | Chrome, Edge or Safari, on localhost or HTTPS. |
-| Typing | The field in the side panel, or tap `Ctrl` and type. | The panel shows how the sentence is being read before you add it. |
+| **Wispr Flow** (desktop app) | In the app under test, tap `Ctrl`. A small field opens at the bottom of the page. Hold Flow's key (`Fn` on a Mac) and say what you expect. | EXPECT recognises the inserted text as dictation, submits it without another keypress, and gives focus back to where you were. A word that was mis-heard is reported, not hidden ("heard card, matched cart"). |
+| Wispr Flow, without the `Ctrl` tap | Just hold Flow's key and speak. | With no text field focused, what Flow types has nowhere to go in the app, so EXPECT takes it. If one of the app's own fields has focus, start with "expect ..." and EXPECT takes the sentence and leaves that field untouched. |
+| Wispr Flow API (optional key) | Hold `Option` (`Alt`) and talk. | Only with `WISPR_API_KEY` set. The audio is transcribed by the Wispr Flow API with your app's vocabulary as context. |
+| Typing | The field in the side panel, or tap `Ctrl` and type. | For correcting a sentence, or on a machine without Wispr Flow. The panel shows how the sentence is being read before you add it. |
 | "this" | Hover an element and say "this should be disabled". | "This" is whatever the pointer is on. "It" is the element you last used. |
 
 `Esc` cancels. A sentence that was mis-heard can be corrected in place in the timeline, and is judged again.
@@ -140,7 +140,7 @@ Everything above works with none of these. Copy `.env.example` to `.env` only if
 
 | Variable | What it adds |
 |---|---|
-| `WISPR_API_KEY` | Holding `Option` sends the audio to the Wispr Flow API instead of the browser's recogniser, with your app's vocabulary and the text on screen as context. |
+| `WISPR_API_KEY` | Adds push-to-talk: hold `Option` and the audio is transcribed by the Wispr Flow API, with your app's vocabulary and the text on screen as context. |
 | `LLM_API_KEY` (+ `LLM_BASE_URL`, `LLM_MODEL`) | Any OpenAI-compatible endpoint. Used only to rephrase a sentence the parser could not read; the rephrasing must then pass the same parser. A model never decides a verdict. |
 | `EXPECT_TARGET` | The app the proxy points at before you choose one. |
 
@@ -151,7 +151,7 @@ A key left at its placeholder value counts as not set. The start screen shows th
 ```
         you speak                         you click, type, navigate
             │                                        │
-   Wispr Flow / mic / keys            recorder inside the app under test
+   Wispr Flow dictation               recorder inside the app under test
             │                         actions · page snapshots · requests · console
             ▼                                        ▼
       ┌───────────┐   expectations   ┌──────────────────────────┐
@@ -177,7 +177,7 @@ A key left at its placeholder value counts as not set. The start screen shows th
 ```bash
 npm install          # development only: Playwright
 npm test             # 93 unit tests, about 6 seconds
-npm run test:e2e     # 16 browser tests in your installed Chrome, about 3 minutes
+npm run test:e2e     # 18 browser tests in your installed Chrome, about 3 minutes
 ```
 
 - The parser is pinned by a table of 187 sentences, each reviewed by hand.
@@ -192,7 +192,8 @@ npm run test:e2e     # 16 browser tests in your installed Chrome, about 3 minute
 - It checks behaviour and content, not colours, layout or animation.
 - It sees the page's own DOM, including open shadow roots. It does not see inside cross-origin iframes or canvas-drawn interfaces.
 - The proxy does not rewrite addresses written inside your app's code. An app that hard-codes its own origin, uses a service worker, or sends you to another site to sign in may need the one-line snippet instead.
-- Dictation was tested with pasted text in a real browser, which is how dictation tools deliver it. The Wispr Flow API path was tested against a stand-in for the API, not with a live key. The browser microphone relies on the browser's own speech recognition and is not covered by the automated tests.
+- Voice needs Wispr Flow. On a machine without it, sentences are typed.
+- Wispr Flow dictation was tested with pasted text in a real browser, which is how Flow delivers it. The Wispr Flow API path was tested against a stand-in for the API, not with a live key.
 - The X-ray reads source text; it does not run or type-check it. Suspects are leads, ranked, not proof.
 
 ## Layout
