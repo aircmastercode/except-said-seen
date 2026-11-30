@@ -48,11 +48,20 @@ export function mountSession(root, id, ctx) {
   // The studio then moves to that origin too, so the app's frame is same-origin with it and
   // the app's cookies and logins work exactly as they do in a tab of their own.
   const onAppOrigin = MOUNT !== '';
-  const appOrigin = () => {
+  // Which of the two is reachable depends on the browser and on which ports are published, so
+  // it is tried rather than assumed.
+  const appOrigin = async () => {
     const local = /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
-    const safari = /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent);
-    if ((local && !safari) || !ctx.status.proxy.port) return `${location.protocol}//app.localhost${location.port ? `:${location.port}` : ''}`;
-    return `${location.protocol}//${location.hostname}:${ctx.status.proxy.port}`;
+    const candidates = [];
+    if (local) candidates.push(`${location.protocol}//app.localhost${location.port ? `:${location.port}` : ''}`);
+    if (ctx.status.proxy.port) candidates.push(`${location.protocol}//${location.hostname}:${ctx.status.proxy.port}`);
+    for (const origin of candidates) {
+      try {
+        const res = await fetch(`${origin}/__expect__/state`, { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+        if (res.ok) return origin;
+      } catch { /* not reachable from this browser; try the next one */ }
+    }
+    return null;
   };
   /** Where the studio's start screen lives. */
   const home = () => {
@@ -63,7 +72,7 @@ export function mountSession(root, id, ctx) {
   const frameSrc = (v) => {
     const t = v.target || {};
     if (t.mode === 'demo') return t.start || '/shop/?fresh=1';
-    if (t.mode === 'proxy') return (onAppOrigin ? '' : appOrigin()) + (t.path || '/');
+    if (t.mode === 'proxy') return onAppOrigin ? (t.path || '/') : null;
     return null;
   };
 
@@ -287,6 +296,7 @@ export function mountSession(root, id, ctx) {
       if (!text) return;
       input.value = '';
       understood.textContent = '';
+      if (source === 'dictation') { sayThroughApp(text); return; }
       try { await api.say(id, text, source); } catch (err) { alertBar(err.message); }
     };
     input.addEventListener('input', (e) => {
@@ -337,7 +347,13 @@ export function mountSession(root, id, ctx) {
     }
     // A live recording of a proxied app is shown from the app's own origin (see appOrigin).
     if (view.recording && view.target && view.target.mode === 'proxy' && !onAppOrigin) {
-      location.replace(`${appOrigin()}/__expect__/studio/#/s/${id}`);
+      const origin = await appOrigin();
+      if (origin) { location.replace(`${origin}/__expect__/studio/#/s/${id}`); return; }
+      clear(root, h('main', { class: 'boot' },
+        h('h1', {}, 'This browser cannot open the proxied app'),
+        h('p', {}, 'EXPECT serves your app at app.localhost on this port, and this browser could not reach it. Open EXPECT in Chrome, Edge or Firefox, or add the one-line script tag to your app instead.'),
+        h('a', { class: 'btn primary', href: '#/' }, 'Back to start')));
+      api.stop(id).catch(() => {});
       return;
     }
     el.dataset.mode = view.recording ? 'recording' : 'review';
@@ -382,6 +398,12 @@ export function mountSession(root, id, ctx) {
     tap.clean = false;
   };
   const onPointer = () => { tap.clean = false; };
+  // A dictated sentence goes through the recorder inside the app when there is one: it knows
+  // what the mouse is over, which is what "this" means.
+  const sayThroughApp = (text) => {
+    if (driver && frame) driver.post('say', { text, source: 'dictation' });
+    else api.say(id, text, 'dictation').catch((err) => alertBar(err.message));
+  };
   // Wispr Flow delivers what was said as a paste at the focus. With the focus out here and no
   // text field selected, that sentence is for EXPECT.
   const onPaste = (e) => {
@@ -390,7 +412,7 @@ export function mountSession(root, id, ctx) {
     const text = (e.clipboardData ? e.clipboardData.getData('text/plain') : '').replace(/\s+/g, ' ').trim();
     if (!text || text.length > 400 || !/\s/.test(text) || /https?:\/\/|[{}<>=;]/.test(text)) return;
     e.preventDefault();
-    api.say(id, text, 'dictation').catch((err) => alertBar(err.message));
+    sayThroughApp(text);
   };
   document.addEventListener('paste', onPaste, true);
   window.addEventListener('keydown', onKeyDown, true);

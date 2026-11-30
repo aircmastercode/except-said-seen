@@ -16,6 +16,8 @@ export function mountStart(root, ctx) {
     busy(demoBtn, true);
     try {
       const script = await api.demoScript();
+      // The shop remembers "Deploy the fix" in a cookie. The demo is about the released build.
+      await api.shopBuild('buggy').catch(() => {});
       const s = await api.create({ mode: 'demo', name: script.name, start: `/shop/${script.start || ''}` });
       ctx.queueRun(s.id, { script });
       location.hash = `#/s/${s.id}`;
@@ -26,6 +28,7 @@ export function mountStart(root, ctx) {
   recordBtn.addEventListener('click', async () => {
     busy(recordBtn, true);
     try {
+      await api.shopBuild('buggy').catch(() => {});
       const s = await api.create({ mode: 'demo' });
       location.hash = `#/s/${s.id}`;
     } catch (err) { fail(err); busy(recordBtn, false); }

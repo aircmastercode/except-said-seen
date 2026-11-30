@@ -73,6 +73,28 @@ test('the guided demo records, judges and reports - then a re-run on the fixed b
   expect(studioErrors).toEqual([]);
 });
 
+test('a new recording of the demo shop starts on the released build, even after "Deploy the fix"', async ({ page, expectApp }) => {
+  await page.goto(expectApp.url);
+  await page.getByTestId('record-demo').click();
+  let shop = page.frameLocator('.app-frame');
+  await shop.getByTestId('switch-build').click();                 // "Deploy the fix (v1.4.3)" in the shop's footer
+  await expect(shop.getByTestId('build-version')).toHaveText('v1.4.3');
+  await page.getByRole('button', { name: 'Stop and build the report' }).click();
+  await expect(page.locator('.session')).toHaveAttribute('data-mode', 'review');
+
+  // The shop remembers that choice in a cookie; a new recording must not inherit it.
+  await page.goto(expectApp.url);
+  await page.getByTestId('record-demo').click();
+  shop = page.frameLocator('.app-frame');
+  await expect(shop.getByTestId('build-version')).toHaveText('v1.4.2');
+  await shop.getByTestId('add-masala-chai').click();
+  await shop.getByTestId('add-masala-chai').click();
+  await page.locator('.say-input').fill('the cart count should be two');
+  await page.locator('.say-input').press('Enter');
+  await expect(page.locator('.timeline .entry.say .check.mismatch')).toBeVisible();
+  await page.getByRole('button', { name: 'Stop and build the report' }).click();
+});
+
 test('typing an expectation in the side panel checks it against the app in the frame', async ({ page, expectApp }) => {
   await page.goto(expectApp.url);
   await page.getByTestId('record-demo').click();
@@ -112,6 +134,13 @@ test('typing an expectation in the side panel checks it against the app in the f
   await expect(page.locator('.timeline .entry.say').nth(2).locator('.check.match')).toBeVisible();
   await expect(page.locator('.timeline .entry.say').nth(2)).toContainText('Dictated');
 
+  // "This" still means what the mouse is over in the app, even when the dictation lands out here.
+  await shop.getByTestId('cart-count').hover();
+  await page.locator('.tabs button', { hasText: 'Timeline' }).focus();
+  await page.evaluate(() => navigator.clipboard.writeText('This should say five.'));
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+V' : 'Control+V');
+  await expect(page.locator('.timeline .entry.say').nth(3)).toContainText('"Cart count" badge shows 1');
+
   // The app fills the window while recording by hand (no run bar above it).
   const frame = await page.locator('.app-frame').boundingBox();
   const viewport = page.viewportSize();
@@ -120,5 +149,5 @@ test('typing an expectation in the side panel checks it against the app in the f
 
   await page.getByRole('button', { name: 'Stop and build the report' }).click();
   await expect(page.locator('.session')).toHaveAttribute('data-mode', 'review');
-  await expect(page.locator('.report-head h1')).toHaveText('"Cart count" badge shows 1 instead of 3');
+  await expect(page.locator('.report-head h1')).toHaveText('"Cart count" badge shows 1 instead of 3 (+1 more)');
 });

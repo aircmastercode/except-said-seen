@@ -1064,6 +1064,9 @@
     if (el && el.nodeType === 1) pointerEl = el;
   }), { capture: true, passive: true });
 
+  // Once the mouse leaves the page (into the studio's panel, say), nothing here is being pointed at.
+  document.addEventListener('mouseout', safe(function (e) { if (!e.relatedTarget) pointerEl = null; }), true);
+
   /** The described element under the pointer (the element itself or its nearest described ancestor). */
   function pointerDesc() {
     var node = pointerEl;
@@ -1846,6 +1849,9 @@
       highlight(m.sel, m.tone);
     } else if (m.type === 'unhighlight') {
       if (hud) hud.box.hidden = true;
+    } else if (m.type === 'say' && typeof m.text === 'string' && squash(m.text)) {
+      // Dictation that landed in the studio around this page: judged here, where the pointer is known.
+      submitUtterance({ text: clip(squash(m.text), 400), t1: now(), source: m.source === 'dictation' ? 'dictation' : 'typed', pointer: pointerDesc() });
     } else if (m.type === 'arm') {
       arm('studio');
     } else if (m.type === 'cursor' && hud) {

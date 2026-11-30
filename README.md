@@ -177,7 +177,7 @@ A key left at its placeholder value counts as not set. The start screen shows th
 ```bash
 npm install          # development only: Playwright
 npm test             # 96 unit tests, about 6 seconds
-npm run test:e2e     # 18 browser tests in your installed Chrome, about 3 minutes
+npm run test:e2e     # 19 browser tests in your installed Chrome, about 3 minutes
 ```
 
 - The parser is pinned by a table of 195 sentences, each reviewed by hand.
