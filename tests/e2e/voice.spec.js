@@ -80,6 +80,17 @@ test('a dictated sentence starting with "expect" is taken by EXPECT even when an
   ]);
 });
 
+test('a dictated "expect ..." sentence is taken when nothing on the page has focus', async ({ page, expectApp }) => {
+  const session = await recordShop(page, expectApp);
+  await page.getByTestId('add-samosa').click();
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  await copy(page, 'Expect the cart count to be one');
+  await page.keyboard.press(PASTE);
+  await expect(page.locator('expect-hud .verdict')).toHaveAttribute('data-status', 'match');
+  const [check] = checksOf(await stopAndAnalyze(expectApp, session.id));
+  expect(check).toMatchObject({ said: 'Expect the cart count to be one', source: 'dictation', status: 'match' });
+});
+
 test('Escape cancels an armed capture and restores focus; typing in the HUD is never recorded as an app action', async ({ page, expectApp }) => {
   const session = await recordShop(page, expectApp);
   const search = page.getByTestId('search');

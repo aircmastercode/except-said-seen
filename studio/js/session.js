@@ -370,8 +370,26 @@ export function mountSession(root, id, ctx) {
   }
   init();
 
+  // Tapping Ctrl opens the dictation field wherever the focus happens to be. Inside the app's
+  // frame the recorder hears the key itself; when the focus is out here, pass the tap on.
+  const tap = { at: 0, clean: false };
+  const onKeyDown = (e) => {
+    if (e.key === 'Control' && !e.repeat) { tap.at = Date.now(); tap.clean = true; } else tap.clean = false;
+  };
+  const onKeyUp = (e) => {
+    if (e.key === 'Control' && tap.clean && Date.now() - tap.at < 450 && view && view.recording && driver && !run) driver.post('arm');
+    tap.clean = false;
+  };
+  const onPointer = () => { tap.clean = false; };
+  window.addEventListener('keydown', onKeyDown, true);
+  window.addEventListener('keyup', onKeyUp, true);
+  window.addEventListener('mousedown', onPointer, true);
+
   return () => {
     disposed = true;
+    window.removeEventListener('keydown', onKeyDown, true);
+    window.removeEventListener('keyup', onKeyUp, true);
+    window.removeEventListener('mousedown', onPointer, true);
     if (run) run.cancelled = true;
     if (closeStream) closeStream();
     if (timer) clearInterval(timer);

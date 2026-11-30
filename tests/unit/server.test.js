@@ -80,7 +80,7 @@ test('a key left at its .env.example placeholder counts as not set', () => {
   assert.equal(c.wisprApiKey, '');
   assert.equal(c.llmApiKey, '');
   assert.equal(llmStatus(c).status, 'key not set');
-  assert.equal(loadConfig({ LLM_API_KEY: 'sk-live-123' }).llmApiKey, 'sk-live-123');
+  assert.equal(loadConfig({ LLM_API_KEY: 'a-key-someone-set' }).llmApiKey, 'a-key-someone-set');
 });
 
 test('static files cannot be read from outside the studio folder', async () => {

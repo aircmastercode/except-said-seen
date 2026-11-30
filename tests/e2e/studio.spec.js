@@ -94,6 +94,17 @@ test('typing an expectation in the side panel checks it against the app in the f
   await page.locator('.say-edit').press('Enter');
   await expect(page.locator('.timeline .entry.say .check.mismatch')).toBeVisible();
 
+  // Tapping Ctrl opens the dictation field in the app even when the focus is out here in the
+  // panel; text that then arrives as one paste (dictation) is added without another keypress.
+  await page.locator('.tabs button', { hasText: 'Timeline' }).click();
+  await page.keyboard.press('Control');
+  const capture = shop.locator('expect-hud textarea');
+  await expect(capture).toBeFocused();
+  await page.evaluate(() => navigator.clipboard.writeText('The samosa button should say add to cart'));
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+V' : 'Control+V');
+  await expect(page.locator('.timeline .entry.say').nth(1).locator('.check.match')).toBeVisible();
+  await expect(page.locator('.timeline .entry.say').nth(1)).toContainText('Dictated');
+
   await page.getByRole('button', { name: 'Stop and build the report' }).click();
   await expect(page.locator('.session')).toHaveAttribute('data-mode', 'review');
   await expect(page.locator('.report-head h1')).toHaveText('"Cart count" badge shows 1 instead of 3');
