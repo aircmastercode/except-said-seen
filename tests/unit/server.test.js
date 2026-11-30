@@ -95,6 +95,14 @@ test('optional features say "key not set" instead of failing', async () => {
   assert.match(r.body.error, /WISPR_API_KEY is not set/);
 });
 
+test('a serverless host is recognised, so the studio can say that recording will not work there', async () => {
+  assert.equal(loadConfig({}).serverless, false);
+  assert.equal(loadConfig({ VERCEL: '1' }).serverless, true);
+  assert.deepEqual((await S.json('/api/status')).body.host, { serverless: false });
+  const V = await boot({ VERCEL: '1' });
+  try { assert.deepEqual((await V.json('/api/status')).body.host, { serverless: true }); } finally { await V.stop(); }
+});
+
 test('a key left at its .env.example placeholder counts as not set', () => {
   const c = loadConfig({ WISPR_API_KEY: 'your-wispr-flow-api-key', LLM_API_KEY: 'your-llm-api-key' });
   assert.equal(c.wisprApiKey, '');

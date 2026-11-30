@@ -108,6 +108,15 @@ export function mountStart(root, ctx) {
       h('button', { class: 'icon-btn tiny', type: 'button', title: 'Delete this recording', onclick: async () => { await api.remove(s.id).catch(() => {}); drawRecent(); } }, icon('trash', 13))))));
   }
 
+  // A serverless host cannot keep a recording between requests: say so rather than let it hang.
+  const serverless = Boolean(status.host && status.host.serverless);
+  if (serverless) {
+    for (const b of [demoBtn, recordBtn, urlBtn]) { b.disabled = true; b.title = 'Recording needs EXPECT running with Docker'; }
+  }
+  const hostNote = serverless
+    ? h('p', { class: 'host-note', 'data-testid': 'host-note' }, h('b', {}, 'This is a preview of the main screen. '), 'It is running on a serverless host, which cannot keep a recording between requests, so recording is switched off here. To use EXPECT, run it on your machine: ', h('code', {}, 'docker compose up --build'), ', then open http://localhost:3000.')
+    : null;
+
   // ---- page ---------------------------------------------------------------------
   const proxyNote = `Your app is served through EXPECT at app.localhost:${location.port || '80'} with the recorder added. Nothing in your app changes.`;
 
@@ -119,6 +128,7 @@ export function mountStart(root, ctx) {
     h('section', { class: 'hero' },
       h('h1', {}, h('span', { class: 'said' }, 'Said'), ' ', h('span', { class: 'neq' }, '≠'), ' ', h('span', { class: 'seen' }, 'Seen')),
       h('p', { class: 'lead' }, 'Speak what you expect while you reproduce a bug. EXPECT lines up what you said with what the app actually did, and hands you the bug report and the failing test.'),
+      hostNote,
       h('div', { class: 'hero-actions' }, demoBtn, recordBtn),
       h('p', { class: 'dim small' }, 'The guided demo reproduces a checkout bug in the built-in shop, speaks five expectations and builds the report. About 40 seconds, no microphone needed.'),
       error),

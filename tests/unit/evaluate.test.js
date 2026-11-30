@@ -775,6 +775,32 @@ test('"this must be five" while pointing at a whole list is not guessed at', () 
   assert.match(c.verdict.seen, /holds several values \(150, 2, 300, 180, …\), not one\. Point at the number itself, or name it: "the cart count should be 5"\./);
 });
 
+test('"this is ..." said while pointing looks at what is around the pointer', () => {
+  // A heading whose words are separate elements, as on a real portfolio page.
+  const h1 = el({ eid: 'p1:h1', tag: 'h1', role: 'heading', level: 1, name: 'Tanush Singhal', text: 'Tanush Singhal' });
+  const first = el({ eid: 'p1:w1', tag: 'span', cls: 'word', text: 'Tanush', p: h1.eid });
+  const last = el({ eid: 'p1:w2', tag: 'span', cls: 'word', text: 'Singhal', p: h1.eid });
+  const photo = el({ eid: 'p1:img', tag: 'img', role: 'img', name: 'Portrait', text: 'Portrait' });
+  const r = scene([first, last, h1, photo]);
+  r.wait(1000).say('This is Tanush Singhal written over here.', { pointer: last, source: 'dictation' });
+  r.wait(300).say('This is the image.', { pointer: photo, source: 'dictation' });
+  r.wait(300).say('This is the image.', { pointer: last, source: 'dictation' });
+  r.wait(300).say('These are the numbers which are correct.', { pointer: last, source: 'dictation' });
+  const a = analyze(r.build());
+  // The pointer was on one word; the heading around it says the whole name.
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 0).verdict.seen, '"Tanush Singhal" heading says "Tanush Singhal"');
+  assert.match(check(a, 0).verdict.notes.join(' '), /around the word you pointed at/);
+  // "the image" is what kind of thing it is, not text to find.
+  assert.equal(check(a, 1).status, 'match');
+  assert.equal(check(a, 1).verdict.seen, '"Portrait" image is an image');
+  assert.equal(check(a, 2).status, 'mismatch');
+  assert.equal(check(a, 2).verdict.seen, '"Singhal" is not an image');
+  // An opinion is kept as a note.
+  assert.equal(check(a, 3).status, 'note');
+  assert.match(check(a, 3).verdict.seen, /looks right or wrong, not what it should be/);
+});
+
 // ---------------------------------------------------------------------------
 // string comparison
 // ---------------------------------------------------------------------------

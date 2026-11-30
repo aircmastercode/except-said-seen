@@ -81,7 +81,7 @@ function splitSentences(s) {
   return s
     .split(/(?<=[a-z0-9"')])\.\s+(?=[a-z"'])|;|\n+/)
     .map((x) => x.replace(/[.\s]+$/, '').replace(/(?:[, ]+(?:and|but|or|so|then|also|plus|because))+$/, '').trim())
-    .filter(Boolean);
+    .filter((x) => x && !/^(?:(?:hey|hi|ok|okay|so|and|well|here|now|yes)[, ]+)*(?:i|we|it|this|that|he|she|they|you) (?:am|is|are|was|were|will|have|has)$/.test(x));
 }
 
 // ---------------------------------------------------------------------------
@@ -94,6 +94,8 @@ const hasModal = (s) => MODAL_RX.test(s);
 
 // A sentence states an expectation when it says so: "should", "must", "expect", "I want", "make sure".
 const STATES_EXPECTATION = /\b(?:should|must|shall|ought to|gotta|(?:is|are|was|were|am) (?:supposed|meant|expected|required|intended|designed) to|(?:has|have|needs|need|needed|got) to|expect\w*|make sure|ensure|verify|assert|(?:i|we) (?:\w+ ){0,2}?(?:want|wanted|need|needed|would like|hope|hoped|wish|wished))\b/;
+// An opinion about what is on screen: "these are the numbers which are correct", "this looks fine".
+const JUDGEMENT = /\b(?:which|that) (?:is|are) (?:all |also |quite |totally )?(?:correct|right|fine|good|wrong|incorrect|okay|ok|perfect)\b|^(?:(?:so|okay|ok|yes|and|here)[, ]+)*(?:this|that|it|these|those|they|everything|all of (?:this|it|them)) (?:is|are|looks?|seems?) (?:all |also |quite |totally |absolutely )?(?:correct|right|fine|good|wrong|incorrect|okay|ok|perfect|great|nice|bad|broken)$/;
 // Talking about what one is doing or has just seen: "I am clicking ...", "checking if ...", "so that is good".
 const NARRATION = /\b(?:i|we) (?:am|was|were|have|had|will|did|just) (?:\w+ ){0,2}?(?:\w+ing|clicked|pressed|added|opened|tried|checked|gone|done|click|press|add|open|try|check|go)\b|\b(?:i|we) (?:clicked|pressed|added|opened|tried|checked|went)\b|\bchecking (?:if|whether)\b|\b(?:so|and) (?:that|this|it) is (?:good|fine|okay|ok|correct|right|working|great)\b/;
 
@@ -1408,6 +1410,9 @@ export function describeExpectation(e) {
   }
 }
 
+// Said while pointing: "... written over here", "... on it". It says where, not what.
+const POINTING_TAIL = /(?:[, ]+(?:written|shown|displayed|mentioned|printed))?[, ]+(?:(?:over|right|up|down|out) )?(?:here|there)$|[, ]+(?:written |shown |displayed |printed )?on (?:it|this|that|top)$|[, ]+(?:written|shown|displayed|printed)$/i;
+
 const CONFIDENCE = { modal: 0.9, indicative: 0.72, elliptical: 0.62 };
 
 /**
@@ -1442,6 +1447,8 @@ export function parseUtterance(raw) {
     }
   } else if (NARRATION.test(text)) {
     expectations = [{ kind: 'note', text: original, why: 'sounds like a description of what you did or saw - say what should be true, for example "the cart count should be 2"', mood: 'elliptical' }];
+  } else if (JUDGEMENT.test(text)) {
+    expectations = [{ kind: 'note', text: original, why: 'says that something looks right or wrong, not what it should be - for example "the cart count should be 2"', mood: 'elliptical' }];
   } else {
     for (const p of parts) expectations.push(...p.found);
   }
@@ -1459,6 +1466,10 @@ export function parseUtterance(raw) {
     } else {
       // Speech has no reliable capitalisation, so comparisons ignore case; but showing
       // "Welcome back" the way it was said reads better than "welcome back".
+      if (e.kind === 'text' && typeof e.value === 'string' && e.target && e.target.deictic) {
+        const bare = e.value.replace(POINTING_TAIL, '').trim();
+        if (bare) e.value = bare;
+      }
       if (typeof e.value === 'string' && !e.quoted && e.kind !== 'url' && e.kind !== 'network') e.value = recase(e.value, original);
       if (typeof e.text === 'string' && !e.quoted) e.text = recase(e.text, original);
       e.confidence = (CONFIDENCE[e.mood] ?? 0.6) - (e.weak ? 0.2 : 0);

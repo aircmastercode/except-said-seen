@@ -375,6 +375,49 @@ function saidDuringWindow(d, S, test) {
   return null;
 }
 
+const IS_A = {
+  image: (d) => d.role === 'img' || /^(?:img|svg|picture|canvas|video)$/.test(d.tag || ''),
+  button: (d) => d.role === 'button' || d.tag === 'button',
+  link: (d) => d.role === 'link' || d.tag === 'a',
+  heading: (d) => d.role === 'heading' || /^h[1-6]$/.test(d.tag || ''),
+  checkbox: (d) => d.role === 'checkbox' || d.role === 'switch',
+  field: (d) => isFormControl(d),
+  dropdown: (d) => d.role === 'combobox' || d.role === 'listbox' || d.tag === 'select'
+};
+const IS_A_ALIAS = { picture: 'image', photo: 'image', img: 'image', icon: 'image', logo: 'image', title: 'heading', header: 'heading', input: 'field', textbox: 'field', 'text box': 'field', 'text field': 'field', select: 'dropdown', 'drop down': 'dropdown', hyperlink: 'link' };
+
+/**
+ * Said while pointing, when the pointed element itself does not say it:
+ *   "this is the image"        is about what kind of thing it is
+ *   "this is Tanush Singhal"   with the pointer resting on one word of the heading
+ */
+function evalPointed(e, S, r) {
+  const what = r.via === 'pointer' ? 'What you pointed at' : 'What you last used';
+  const said = canon(String(e.value)).replace(/^(?:the|a|an) /, '');
+  const type = IS_A[said] ? said : IS_A_ALIAS[said];
+  const near = [r.el, ...S.scene.parentsOf(r.el).slice(0, 3)];
+  if (type) {
+    const article = /^[aeiou]/.test(type) ? 'an' : 'a';
+    const hit = [...near, ...S.now.filter((o) => o.p === r.el.eid && o.vis)].find((d) => IS_A[type](d));
+    if (hit) {
+      return verdict('match', `${what} is ${article} ${type}`, `${capitalize(labelOf(hit))} is ${article} ${type}`, {
+        element: evidenceOf(hit), assertion: { type: 'visible', el: hit }, notes: ['"this" = the element under your pointer']
+      });
+    }
+    return verdict('mismatch', `${what} is ${article} ${type}`, `${capitalize(labelOf(r.el))} is not ${article} ${type}`, { element: evidenceOf(r.el) });
+  }
+  for (const d of near.slice(1)) {
+    const text = shownText(d);
+    if (!text || text.length > 160) break;
+    const v = evalTextOn({ ...e, op: 'contains' }, S, r, d);
+    if (v.status === 'match') {
+      v.notes = [...(v.notes || []), 'matched the element around the word you pointed at'];
+      return v;
+    }
+  }
+  return null;
+}
+
 /** "the toast should say ...": a target named only by what kind of thing it is. */
 function resolveKind(target, S) {
   const entries = [...S.win.values()].filter((w) => w.visibleAtEnd || w.appearedAt !== null);
@@ -402,6 +445,10 @@ function evalText(e, S) {
   if (!r.el) return notFound(e, S, r);
   if (e.target.quant === 'all' && r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalTextOn(e, S, r, d));
   const first = evalTextOn(e, S, r, r.el);
+  if (first.status === 'mismatch' && (r.via === 'pointer' || r.via === 'last') && e.valueType !== 'number') {
+    const around = evalPointed(e, S, r);
+    if (around) return around;
+  }
   // Several elements can answer to one word ("coupon": the field, the button, the message).
   // If the best guess does not say it and another one does, that is the one that was meant.
   if (first.status === 'mismatch' && e.valueType !== 'number' && !e.valueRef && /^(?:equals|contains|startsWith|endsWith)$/.test(e.op)) {

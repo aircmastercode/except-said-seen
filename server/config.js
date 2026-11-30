@@ -39,6 +39,9 @@ export function loadConfig(env = process.env) {
     llmApiKey: secret(env.LLM_API_KEY) || secret(env.OPENAI_API_KEY),
     llmBaseUrl: (str(env.LLM_BASE_URL) || 'https://api.openai.com/v1').replace(/\/+$/, ''),
     llmModel: str(env.LLM_MODEL) || 'gpt-4o-mini',
+    // Serverless hosts (Vercel, Lambda) run each request in a short-lived instance with no shared
+    // memory or disk. A recording spans many requests, so it cannot work there.
+    serverless: Boolean(str(env.VERCEL) || str(env.AWS_LAMBDA_FUNCTION_NAME)),
     quiet: str(env.EXPECT_QUIET) === '1'
   };
 }

@@ -205,6 +205,12 @@ const TABLE = [
   ["I added masala chai two times. The cart count should be two. It is showing one.", "text eq 2 @cart count"],
   ["The cart count should be 2. No console errors.", "text eq 2 @cart count + console none"],
   ["The cart count is 2. The total is 300.", "text eq 2 @cart count + text eq 300 @total"],
+  // Said while pointing at things on a real site.
+  ["These are the numbers which are correct.", "note"],
+  ["This is Tanush Singhal written over here.", "text equals \"Tanush Singhal\" @<pointer>"],
+  ["This is the image.", "text equals \"the image\" @<pointer>"],
+  ["Here, this is \"ask my AI twin\" on it. Hey, I'm", "text equals \"ask my AI twin\" @<pointer>"],
+  ["This looks fine", "note"],
 ];
 
 test(`parser reads ${TABLE.length} phrasings as intended`, () => {

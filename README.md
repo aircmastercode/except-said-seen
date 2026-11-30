@@ -176,11 +176,11 @@ A key left at its placeholder value counts as not set. The start screen shows th
 
 ```bash
 npm install          # development only: Playwright
-npm test             # 96 unit tests, about 6 seconds
+npm test             # 98 unit tests, about 6 seconds
 npm run test:e2e     # 19 browser tests in your installed Chrome, about 3 minutes
 ```
 
-- The parser is pinned by a table of 195 sentences, each reviewed by hand.
+- The parser is pinned by a table of 200 sentences, each reviewed by hand.
 - The evaluator, the X-ray, and the server and proxy (over real HTTP) have their own suites.
 - The browser tests drive the real studio and recorder: the guided demo and its re-run, dictation arriving as a paste, the proxy with cookies, the one-line snippet, and the Wispr Flow API path against a stand-in server with Chrome's fake microphone.
 - The exported Playwright test is itself run: it must fail on the shop's buggy build, naming each mismatched sentence, and pass on the fixed build.
@@ -191,6 +191,7 @@ npm run test:e2e     # 19 browser tests in your installed Chrome, about 3 minute
 - The parser is rule-based. It reads many phrasings, not all. What it cannot read becomes a note rather than a guess.
 - It checks behaviour and content, not colours, layout or animation.
 - It sees the page's own DOM, including open shadow roots. It does not see inside cross-origin iframes or canvas-drawn interfaces.
+- EXPECT needs a server that keeps running. On a serverless host such as Vercel the main screen loads, but a recording cannot work, and the start screen says so.
 - The proxy does not rewrite addresses written inside your app's code. An app that hard-codes its own origin, uses a service worker, or sends you to another site to sign in may need the one-line snippet instead.
 - Voice needs Wispr Flow. On a machine without it, sentences are typed.
 - Wispr Flow dictation was tested with pasted text in a real browser, which is how Flow delivers it. The Wispr Flow API path was tested against a stand-in for the API, not with a live key.

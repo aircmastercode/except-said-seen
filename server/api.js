@@ -63,6 +63,7 @@ function statusOf(ctx) {
     port: config.port,
     proxy: { enabled: true, host: 'app.localhost', port: config.proxyPort || null, target: state.targetLabel || null },
     demo: { path: '/shop/', name: 'Tapri demo shop' },
+    host: { serverless: Boolean(config.serverless) },
     voice: {
       wisprFlow: { status: 'ready', needsKey: false, note: 'The voice input. Dictate with the Wispr Flow desktop app; EXPECT takes the text Flow types. No key needed.' },
       typed: { status: 'ready', needsKey: false },
