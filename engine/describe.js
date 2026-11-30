@@ -66,13 +66,32 @@ export function labelOf(d, { ctx = false } = {}) {
   let label = `"${name}"`;
   if (noun && !new RegExp(`\\b${noun}\\b`, 'i').test(name)) label += ` ${noun}`;
   // Where it is, when that helps tell it apart ("Add to cart" in "Masala Chai"). Page furniture does not.
-  if (ctx && d.ctx && !/^(?:header|footer|navigation|sidebar|main)$/i.test(d.ctx) && !name.toLowerCase().includes(d.ctx.toLowerCase())) {
-    label += ` in "${truncate(d.ctx.split(' › ').pop(), 40)}"`;
+  const where = ctx && d.ctx ? d.ctx.split(' › ').pop() : '';
+  if (where && !/^(?:header|footer|navigation|sidebar|main)$/i.test(where) && !name.toLowerCase().includes(where.toLowerCase())) {
+    label += ` in "${truncate(where, 40)}"`;
   }
   return label;
 }
 
 /** What the element currently shows: its value for form controls, its text otherwise. */
+/**
+ * Is `b` what `a` was? Apps often rebuild part of the page, so "the cart total" before a click
+ * and after it can be two different DOM elements.
+ */
+export function sameThing(a, b) {
+  if (!a || !b) return false;
+  if (a.eid && a.eid === b.eid) return true;
+  if (a.tag !== b.tag) return false;
+  if (a.testid || b.testid) return a.testid === b.testid;
+  const idA = isGeneratedId(a.id) ? '' : a.id;
+  const idB = isGeneratedId(b.id) ? '' : b.id;
+  if (idA || idB) return idA === idB;
+  // Same place in the page, same role, and it answers to the same name.
+  if (!a.sel || a.sel !== b.sel || (a.role || '') !== (b.role || '')) return false;
+  if ((a.ctx || '') !== (b.ctx || '')) return false;
+  return !isInteractive(a) || nameOf(a) === nameOf(b);
+}
+
 export function shownText(d) {
   if (!d) return '';
   if (isFormControl(d) && d.value !== undefined && d.value !== null) return String(d.value);

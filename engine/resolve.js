@@ -299,6 +299,11 @@ export function resolve(target, scene, { want } = {}) {
 // ---------------------------------------------------------------------------
 
 const MESSAGE_KINDS = ['toast', 'dialog', 'tooltip', 'error', 'success'];
+const CONTAINER_KINDS = /^(?:dialog|popup|toast|menu|tooltip|spinner)$/;
+const ROLE_FOR_KIND = {
+  dialog: /^(?:dialog|alertdialog)$/, popup: /^(?:dialog|alertdialog|tooltip|menu)$/, toast: /^(?:status|alert)$/,
+  tooltip: /^tooltip$/, menu: /^(?:menu|listbox)$/, spinner: /^progressbar$/, error: /^alert$/, success: /^status$/
+};
 
 /** 0 = not that kind; 1 = the markup says so; lower = inferred from the wording. */
 export function kindStrength(d, kind, { recent = false } = {}) {
@@ -347,6 +352,9 @@ export function findKind(target, entries, scene, textTest) {
     if (hasText) score += 0.1; else score -= 0.4;
     if (messagey) score += 0.15;
     if (isInteractive(d)) score -= 0.3;
+    // Markup that names the element itself beats a class name on one of its parts.
+    const roleSays = ROLE_FOR_KIND[target.kindOf];
+    if ((roleSays && roleSays.test(d.role || '')) || (target.kindOf === 'dialog' && d.tag === 'dialog')) score += 0.2;
     if (words.length) {
       const x = indexOf(d, scene.aliasOf);
       const parentIdx = scene.parentsOf(d).map((p) => indexOf(p, scene.aliasOf));
@@ -359,7 +367,9 @@ export function findKind(target, entries, scene, textTest) {
     out.push({ ...e, score });
   }
   // A container and the message inside it are one message: keep the best of each family.
-  out.sort((a, b) => b.score - a.score);
+  // For things that hold other things (a dialog, a menu) the outermost one is the thing itself.
+  const holder = CONTAINER_KINDS.test(target.kindOf || '');
+  out.sort((a, b) => b.score - a.score || (holder ? (scene.isAncestor(a.desc, b.desc) ? -1 : scene.isAncestor(b.desc, a.desc) ? 1 : 0) : 0));
   const kept = [];
   for (const o of out) {
     if (kept.some((k) => related(scene, k.desc, o.desc))) continue;
@@ -407,17 +417,40 @@ export function associatedNumber(d, scene) {
 // Groups: "3 items in the cart"
 // ---------------------------------------------------------------------------
 
-const ITEM_CLASS = /(?:^|[\s_-])(?:item|card|row|product|tile|entry|result|line|record|cell|option|post|task|todo|message|comment|order)(?:$|[\s_-])/i;
+const ITEM_WORDS = /^(?:item|card|row|product|tile|entry|result|line|record|cell|option|post|task|todo|message|comment|order)$/;
+// Words that say "this holds the things" or "this is a part of the thing", not "this is one of them".
+const COLLECTION_WORDS = /^(?:grid|list|lists|container|wrapper|group|collection|feed|table|items|cards|rows|products|tiles|entries|results|lines|records|options|posts|tasks|todos|messages|comments|orders)$/;
+const PART_WORDS = /^(?:count|counter|total|summary|header|footer|title|name|price|label|badge|empty|button|btn|link|icon|image|img|input|form|search|filter|sort|nav|desc|description|text|qty|quantity|body|content|actions)$/;
+const wordsOf = (s) => String(s || '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 const STATE_CLASS = /\b(?:active|selected|hover|focus|focused|open|current|disabled|first|last|odd|even|is-\w+|has-\w+)\b/g;
 
+/** One of a set of repeated things: a row, a card, a result. */
 function isItemLike(d) {
-  return /^(?:listitem|row|option|article|menuitem|treeitem|gridcell)$/.test(d.role || '') || /^(?:li|tr|article)$/.test(d.tag || '') || ITEM_CLASS.test(d.cls || '') || ITEM_CLASS.test(d.testid || '');
+  if (/^(?:listitem|row|option|article|menuitem|treeitem|gridcell)$/.test(d.role || '') || /^(?:li|tr|article)$/.test(d.tag || '')) return true;
+  if (isCollectionLike(d)) return false;
+  // A class names the thing by its last word: "product-card" is a card, "product-grid" is a grid.
+  for (const cls of String(d.cls || '').split(/\s+/)) {
+    const w = wordsOf(cls);
+    if (w.length && ITEM_WORDS.test(w[w.length - 1])) return true;
+  }
+  // A test id leads with the family and may end with the instance: "product-masala-chai".
+  const t = wordsOf(d.testid);
+  if (!t.length) return false;
+  if (ITEM_WORDS.test(t[t.length - 1])) return true;
+  return ITEM_WORDS.test(t[0]) && !t.slice(1).some((w) => PART_WORDS.test(w) || COLLECTION_WORDS.test(w));
+}
+
+/** Something that holds a set of things: a list, a grid, a table. */
+function isCollectionLike(d) {
+  if (/^(?:list|table|grid|listbox|menu|tree|feed|rowgroup)$/.test(d.role || '') || /^(?:ul|ol|table|tbody)$/.test(d.tag || '')) return true;
+  return [...wordsOf(d.cls), ...wordsOf(d.testid)].some((w) => COLLECTION_WORDS.test(w));
 }
 
 function signature(d) {
   const cls = squash(String(d.cls || '').replace(STATE_CLASS, ' ')).split(' ').filter(Boolean).sort().join('.');
-  const tid = String(d.testid || '').replace(/[-_]?(?:\d+|[a-z0-9]+)$/i, '-*');
-  return `${d.tag}|${d.role || ''}|${cls}|${d.testid ? tid : ''}`;
+  // Only the leading word of a test id says what kind of thing it is; the rest names the instance.
+  const family = String(d.testid || '').split(/[-_.:\s]|(?<=\D)(?=\d)/)[0].toLowerCase();
+  return `${d.tag}|${d.role || ''}|${cls}|${family}`;
 }
 
 function groupBySignature(list) {
@@ -440,14 +473,28 @@ export function resolveGroup(target, scene) {
   const scopeTarget = target.scope ? { phrase: target.scope, tokens: target.scopeTokens, allTokens: target.scopeTokens } : null;
 
   let container = null;
+  let scopeLabel = '';
   if (scopeTarget) {
     const r = resolve(scopeTarget, makeSceneLike(scene, visible));
-    // Prefer a region over the button that opens it ("cart" the panel, not "cart" the icon).
+    // Prefer a region over the button that opens it ("cart" the panel, not "cart" the icon),
+    // and something that holds other elements over a bare label.
     if (r.el) {
-      const regions = [r.el, ...r.ambiguous].filter((d) => !isInteractive(d));
-      container = regions[0] || r.el;
+      const holds = (d) => visible.some((x) => scene.isAncestor(d, x));
+      const places = [r.el, ...r.ambiguous].filter((d) => !isInteractive(d)).map((d) => {
+        if (holds(d)) return { d };
+        // A heading names the section around it.
+        const parent = /^h[1-6]$/.test(d.tag || '') || d.role === 'heading' ? scene.parentsOf(d)[0] : null;
+        return parent && holds(parent) ? { d: parent, label: squash(d.name || d.text || '') } : null;
+      }).filter(Boolean);
+      container = places[0] ? places[0].d : r.el;
+      scopeLabel = (places[0] && places[0].label) || '';
     }
   }
+  const found = countIn(target, scene, visible, headTarget, scopeTarget, container);
+  return scopeLabel && found.container === container ? { ...found, scopeLabel } : found;
+}
+
+function countIn(target, scene, visible, headTarget, scopeTarget, container) {
   const inScope = (d) => {
     if (!scopeTarget) return true;
     if (container && (scene.isAncestor(container, d))) return true;
@@ -480,6 +527,8 @@ export function resolveGroup(target, scene) {
       if (kids.length) return { count: kids.length, members: kids, via: 'children', container: g[0] };
       const asText = countFromText(target, [g[0]]);
       if (asText) return asText;
+      // "product-grid" with nothing in it is an empty grid, not one product.
+      if (isCollectionLike(g[0]) && !container) return { count: 0, members: [], via: 'children', container: g[0] };
     } else {
       return { count: g.length, members: g, via: 'elements', container: container || undefined };
     }

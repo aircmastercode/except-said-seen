@@ -10,7 +10,7 @@
 
 import { failedRequest, pathOf } from './world.js';
 import { resolve, makeScene, findKind, associatedNumber, resolveGroup } from './resolve.js';
-import { labelOf, nameOf, shownText, isFormControl, isInteractive, isCheckable } from './describe.js';
+import { labelOf, nameOf, shownText, isFormControl, isInteractive, isCheckable, sameThing } from './describe.js';
 import {
   norm, squash, truncate, wordsToNumbers, extractNumbers, soleNumber, formatNumber, numbersEqual, tokenize, stem,
   wordSimilarity, relTime, joinList, capitalize
@@ -135,9 +135,16 @@ function prepare(world, frame) {
   const win = world.window(frame.tBase, frame.tEval);
   const recent = new Set();
   for (const [eid, w] of win) if (w.appearedAt !== null || w.touched) recent.add(eid);
-  const find = (eid) => (eid == null ? null : world.descAt(eid, frame.tEval) || world.descAt(eid, frame.tSay ?? frame.tEval) || null);
-  const pointer = find(frame.pointerEid) || frame.pointerDesc || null;
-  const last = find(frame.lastEid) || (frame.trigger ? frame.trigger.el : null) || null;
+  // "this" and "it" follow the element even when the app rebuilt that part of the page:
+  // the same thing, as a new DOM element.
+  const find = (eid, recorded) => {
+    const live = eid == null ? null : world.descAt(eid, frame.tEval);
+    if (live) return live;
+    const was = (eid == null ? null : world.descAt(eid, frame.tSay ?? frame.tEval)) || recorded || null;
+    return (was && now.find((d) => sameThing(was, d))) || was;
+  };
+  const pointer = find(frame.pointerEid, frame.pointerDesc);
+  const last = find(frame.lastEid, frame.trigger ? frame.trigger.el : null);
   const opt = { aliasOf: frame.aliasOf, pointer, last, recent };
   return { world, frame, all, now, win, recent, scene: makeScene(now, opt), sceneAll: makeScene(all, opt) };
 }
@@ -150,6 +157,17 @@ function resolveTarget(target, S, want) {
   if (hidden.el) return { ...hidden, hidden: !hidden.el.vis };
   if (!r.near.length) r = { ...r, near: hidden.near };
   return r;
+}
+
+/**
+ * What a phrase names, judged against everything shown at any point in this recording.
+ * Used when it is not on the page now: knowing what it was turns "could not verify" into
+ * "it is not there".
+ */
+function knownEarlier(target, S) {
+  const shown = S.world.everShown();
+  if (!shown.length) return null;
+  return resolve(target, makeScene(shown, { aliasOf: S.frame.aliasOf }), {}).el || null;
 }
 
 function targetWords(t) {
@@ -176,9 +194,9 @@ function notFound(e, S, r) {
   if (!deictic && r.via !== 'ordinal-out-of-range' && e.target && e.target.tokens && e.target.tokens.length) {
     // Not finding it is only 'could not verify' when EXPECT has no idea what was meant. If the element
     // was on screen earlier, or the source defines it, then its absence is what was seen.
-    const known = S.world.everVisible((d) => resolve(e.target, makeScene([d], { aliasOf: S.frame.aliasOf }), {}).el);
-    if (known && known.d) {
-      return verdict('mismatch', expected, `${capitalize(labelOf(known.d))} is not on the page`, { assertion: { type: 'visible', el: known.d }, source: src || undefined });
+    const known = knownEarlier(e.target, S);
+    if (known) {
+      return verdict('mismatch', expected, `${capitalize(labelOf(known))} is not on the page`, { assertion: { type: 'visible', el: known }, source: src || undefined });
     }
     if (src) {
       return verdict('mismatch', expected, `Nothing matching ${targetWords(e.target)} is on the page. The source defines it (${src.what} at ${src.where}), but it was not rendered.`, { source: src });
@@ -437,7 +455,31 @@ function splitParts(e, S, evaluator, want) {
 // ---------------------------------------------------------------------------
 
 function messageText(d) {
-  return truncate(shownText(d) || nameOf(d), 120);
+  const text = shownText(d);
+  // A dialog is known by its title, not by everything inside it.
+  const dialog = /^(?:dialog|alertdialog)$/.test(d.role || '') || d.tag === 'dialog';
+  if (dialog && d.name && d.name !== text) return truncate(d.name, 120);
+  return truncate(text || nameOf(d), 120);
+}
+
+const EMPTY_TEXT = /\b(?:no (?:results?|items?|matches|products?|records?|entries|data|orders?|messages?)|nothing|not found|is empty|0 (?:results?|items?|matches))\b/i;
+
+/** A short line on the page that says there is nothing to show ("No results for ..."). */
+function emptyState(S) {
+  let best = null;
+  for (const [, w] of S.win) {
+    if (!w.visibleAtEnd || isInteractive(w.desc)) continue;
+    const text = shownText(w.desc);
+    if (!text || text.length > 120 || !EMPTY_TEXT.test(text)) continue;
+    const fresh = w.appearedAt !== null || Boolean(w.touched);
+    if (!best || (fresh && !best.fresh) || (fresh === best.fresh && text.length < best.text.length)) best = { text, fresh, el: w.desc };
+  }
+  return best;
+}
+
+function describeEmpty(S) {
+  const empty = emptyState(S);
+  return empty ? `. The page says "${truncate(empty.text, 80)}"` : '';
 }
 
 function findText(text, S, quoted) {
@@ -621,11 +663,11 @@ function evalExists(e, S) {
       return out;
     }
     // Seen at some other time in this recording -> we know what it is, and it is not here now.
-    const known = S.world.everVisible((d) => resolve(t, makeScene([d], { aliasOf: S.frame.aliasOf }), {}).el);
+    const known = knownEarlier(t, S);
     const src = sourceHint(t, S);
-    if (known && known.d) {
-      return verdict('mismatch', `${capitalize(labelOf(known.d))}${saying} is shown`, `${capitalize(labelOf(known.d))} is not on the page${describeNew(S)}`, {
-        assertion: { type: 'visible', el: known.d, text: e.text }, source: src || undefined
+    if (known) {
+      return verdict('mismatch', `${capitalize(labelOf(known))}${saying} is shown`, `${capitalize(labelOf(known))} is not on the page${describeNew(S) || describeEmpty(S)}`, {
+        assertion: { type: 'visible', el: known, text: e.text }, source: src || undefined
       });
     }
     const near = (r.near || []).map((d) => `"${nameOf(d)}"`).slice(0, 3);
@@ -644,8 +686,7 @@ function evalExists(e, S) {
   }
   if (r.group && r.group.length) { /* quant all handled by r.el above */ }
   // Not visible. Do we know what it was?
-  const everSeen = S.world.everVisible((d) => resolve(t, makeScene([d], { aliasOf: S.frame.aliasOf }), {}).el);
-  const before = everSeen ? everSeen.d : null;
+  const before = knownEarlier(t, S);
   const out = verdict('match', before ? `${capitalize(labelOf(before))} ${e.op === 'gone' ? 'goes away' : 'is not shown'}` : expected, 'It is not on the page', {
     assertion: before ? { type: 'hidden', el: before } : { type: 'textGone', text: t.phrase }
   });
@@ -659,12 +700,37 @@ function evalExists(e, S) {
 
 const COUNT_OP = { eq: 'exactly', ne: 'not', gt: 'more than', gte: 'at least', lt: 'fewer than', lte: 'at most' };
 
+/** What the same phrase counted at earlier moments of the recording, most recent first. */
+function countedEarlier(target, S) {
+  const { world, frame } = S;
+  const moments = [frame.tBase];
+  for (let i = world.actions.length - 1; i >= 0 && moments.length < 12; i--) {
+    const t = world.actions[i].t - 1;
+    if (t < frame.tBase) moments.push(t);
+  }
+  for (const t of moments) {
+    const g = resolveGroup(target, makeScene(world.visibleAt(t), { aliasOf: frame.aliasOf }));
+    if (g.count && g.members.length) return g;
+  }
+  return null;
+}
+
 function evalCount(e, S) {
   const t = e.target;
   const g = resolveGroup(t, S.scene);
   const what = `"${t.head || t.phrase}"${t.scope ? ` in "${t.scope}"` : ''}`;
   const expected = `${capitalize(COUNT_OP[e.op] || 'exactly')} ${e.value} × ${what}`;
   if (g.count === null) {
+    // None now - but if they were on the page earlier, EXPECT knows what is being counted: zero of them.
+    const earlier = countedEarlier(t, S);
+    if (earlier) {
+      const ok = compareNumber(0, { op: e.op, value: e.value });
+      return verdict(ok ? 'match' : 'mismatch', expected, `None found${describeEmpty(S)}`, {
+        actual: 0,
+        notes: [`${earlier.count} ${earlier.count === 1 ? 'was' : 'were'} on the page earlier in this recording`],
+        assertion: { type: 'count', members: earlier.members, op: e.op, value: e.value, via: 'elements' }
+      });
+    }
     if (e.value === 0 && e.op === 'eq') {
       return verdict('match', expected, `None found`, { assertion: { type: 'textGone', text: t.head || t.phrase }, notes: ['EXPECT found nothing by that name on the page'] });
     }
@@ -678,8 +744,11 @@ function evalCount(e, S) {
   if (g.via === 'text') seen = `${labelOf(g.textEl)} says "${truncate(shownText(g.textEl), 60)}"`;
   else if (g.via === 'empty') seen = `${labelOf(g.container)} is empty${shownText(g.container) ? ` ("${truncate(shownText(g.container), 60)}")` : ''}`;
   else {
-    const names = g.members.slice(0, 4).map((d) => `"${truncate(d.ctx && g.via !== 'children' ? nameOf(d) : nameOf(d), 30)}"`);
-    seen = `${g.count} found${g.container ? ` in ${labelOf(g.container)}` : ''}${names.length ? `: ${names.join(', ')}${g.members.length > 4 ? ', …' : ''}` : ''}`;
+    const names = g.members.slice(0, 4).map((d) => `"${truncate(nameOf(d), 30)}"`);
+    const where = g.scopeLabel ? ` in "${truncate(g.scopeLabel, 40)}"` : g.container ? ` in ${labelOf(g.container)}` : '';
+    seen = g.count === 0
+      ? `None found${where}${describeEmpty(S)}`
+      : `${g.count} found${where}${names.length ? `: ${names.join(', ')}${g.members.length > 4 ? ', …' : ''}` : ''}`;
   }
   return verdict(ok ? 'match' : 'mismatch', expected, seen, {
     actual: g.count,
@@ -912,15 +981,22 @@ function evalChange(e, S) {
     return verdict('unverified', e.understood || describeExpectation(e), 'There was no action before this to compare against. Say it right after the action that should cause the change.', { reason: 'no-trigger' });
   }
   const baseScene = makeScene(world.visibleAt(frame.tBase), { aliasOf: frame.aliasOf, pointer: S.scene.pointer, last: S.scene.last });
-  let r = resolveTarget(e.target, S, 'number');
-  let d = r.el;
-  if (!d) { r = resolve(e.target, baseScene, { want: 'number' }); d = r.el; }
+  // The phrase is resolved twice, before the action and after it. Usually that is one element
+  // at two moments; when the app rebuilt that part of the page it is two elements for one thing.
+  const rNow = resolveTarget(e.target, S, 'number');
+  const rBase = resolve(e.target, baseScene, { want: 'number' });
+  const r = rNow.el ? rNow : rBase;
+  const d = r.el;
   if (!d) return notFound(e, S, r);
   const lbl = labelOf(d);
   const expected = `${lbl} ${CHANGE_WORDS[e.op]}${e.by !== undefined ? ` by ${formatNumber(e.by)}` : ''}`;
 
-  const afterD = world.descAt(d.eid, frame.tEval);
-  const beforeD = world.descAt(d.eid, frame.tBase);
+  const afterD = rNow.el ? world.descAt(rNow.el.eid, frame.tEval) : null;
+  let beforeD = world.descAt(d.eid, frame.tBase);
+  if (!(beforeD && beforeD.vis) && rBase.el) {
+    const same = !afterD || sameThing(afterD, rBase.el) || labelOf(afterD, { ctx: true }) === labelOf(rBase.el, { ctx: true });
+    if (same) beforeD = rBase.el;
+  }
   const after = afterD && afterD.vis ? associatedNumber(afterD, S.scene) : null;
   const before = beforeD && beforeD.vis ? associatedNumber(beforeD, baseScene) : null;
   const afterText = after ? shownText(after.el) : '';

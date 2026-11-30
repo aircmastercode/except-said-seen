@@ -62,9 +62,88 @@ test('count: a number written on the page is used when the things themselves can
   assert.match(check(a, 1).verdict.seen, /says "6 results"/);
 });
 
+test('count: rows are one group whatever their ids end with, and a heading names its section', () => {
+  // The shape of a real cart page: a heading, then a list whose rows have ids of different lengths.
+  const main = el({ eid: 'p1:main', tag: 'main', role: 'main', cls: 'view' });
+  const h1 = el({ eid: 'p1:h1', tag: 'h1', role: 'heading', level: 1, name: 'Your cart', text: 'Your cart', p: main.eid });
+  const list = el({ eid: 'p1:ul', tag: 'ul', role: 'list', testid: 'cart-lines', name: 'Cart items', cls: 'cart-lines', p: main.eid });
+  const row = (id) => el({ eid: `p1:row-${id}`, tag: 'li', role: 'listitem', testid: `cart-line-${id}`, cls: 'cart-line', text: `${id} ₹100 Remove`, p: list.eid });
+  const r = scene([row('masala-chai'), row('samosa'), row('kulhad-lassi'), list, h1, main]);
+  r.wait(1000).say('there should be 3 items in the cart');
+  r.wait(300).say('there should be 2 items in the cart');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.match(check(a, 0).verdict.seen, /^3 found in "Your cart": /);
+  assert.equal(check(a, 1).status, 'mismatch');
+  assert.equal(check(a, 1).verdict.actual, 3);
+});
+
+/** A menu of three product cards that a search then empties. `gridName` is what the holder is called. */
+function emptiedBySearch(gridName) {
+  const grid = el({ eid: 'p1:grid', tag: 'div', testid: gridName, cls: gridName });
+  const card = (id) => el({ eid: `p1:card-${id}`, tag: 'article', role: 'article', testid: `product-${id}`, cls: 'product-card', text: `${id} Add to cart`, p: grid.eid });
+  const cards = [card('masala-chai'), card('samosa'), card('bun-maska')];
+  const search = el({ eid: 'p1:search', tag: 'input', role: 'searchbox', type: 'search', name: 'Search the menu', value: '' });
+  const note = el({ eid: 'p1:note', tag: 'p', testid: 'result-count', cls: 'result-count', text: '3 items' });
+  const r = scene([...cards, grid, search, note]);
+  r.wait(1000).fill({ ...search, value: 'chai' }, 'chai').wait(20)
+    .snap([{ ...note, text: 'Nothing on the menu matches that' }], cards).settle(100);
+  return r;
+}
+
+test('count: when the things were on the page earlier and are gone now, that is zero - not "unknown"', () => {
+  const r = emptiedBySearch('menu-area');
+  r.wait(1000).say('there should be 1 product');
+  r.wait(300).say('there should be no products');
+  const a = analyze(r.build());
+  const c = check(a, 0);
+  assert.equal(c.status, 'mismatch');
+  assert.equal(c.verdict.actual, 0);
+  assert.equal(c.verdict.seen, 'None found. The page says "Nothing on the menu matches that"');
+  assert.deepEqual(c.verdict.notes, ['3 were on the page earlier in this recording']);
+  assert.equal(check(a, 1).status, 'match');
+});
+
+test('count: an empty "product-grid" is no products, not one product', () => {
+  const r = emptiedBySearch('product-grid');
+  r.wait(1000).say('there should be 1 product');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+  assert.equal(c.verdict.actual, 0);
+  assert.equal(c.verdict.seen, 'None found in "Product grid". The page says "Nothing on the menu matches that"');
+});
+
 // ---------------------------------------------------------------------------
 // change over time
 // ---------------------------------------------------------------------------
+
+test('change: the comparison survives the app rebuilding that part of the page', () => {
+  // Before the click and after it the total is two different DOM elements with the same test id.
+  const before = el({ eid: 'p1:total-old', tag: 'span', testid: 'cart-total', text: '₹240' });
+  const after = el({ eid: 'p1:total-new', tag: 'span', testid: 'cart-total', text: '₹150' });
+  const remove = button({ eid: 'p1:rm', testid: 'remove-samosa', name: 'Remove Samosa' });
+  const r = scene([before, remove]);
+  r.wait(1500).click(remove).wait(30).snap([after], [before, remove]).settle(80);
+  r.wait(1200).say('the total should go down');
+  r.wait(300).say('the total should decrease by 90');
+  r.wait(300).say('the total should go up');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 0).verdict.seen, '"Cart total" went from 240 to 150');
+  assert.equal(check(a, 1).status, 'match');
+  assert.equal(check(a, 2).status, 'mismatch');
+});
+
+test('"it" follows the element you used even if the app replaced it', () => {
+  const old = button({ eid: 'p1:save-old', testid: 'save', name: 'Save' });
+  const fresh = button({ eid: 'p1:save-new', testid: 'save', name: 'Saving…', st: { disabled: true } });
+  const r = scene([old]);
+  r.wait(1000).click(old).wait(30).snap([fresh], [old]).settle(80);
+  r.wait(1000).say('it should be disabled');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'match');
+  assert.equal(c.verdict.element.eid, 'p1:save-new');
+});
 
 function totalScene() {
   const total = (v) => el({ eid: 'p1:total', tag: 'span', testid: 'cart-total', text: `₹${v}`, sel: '[data-testid="cart-total"]' });
@@ -254,6 +333,37 @@ test('exists: the message is the element that carries the words, not the close b
   assert.match(check(a, 0).verdict.seen, /"Error: First Name is required"/);
   assert.equal(check(a, 1).status, 'mismatch');
   assert.match(check(a, 1).verdict.seen, /did appear, but it says "Error: First Name is required"/);
+});
+
+test('exists: a dialog is the dialog, not one of the parts named after it', () => {
+  // Parts routinely carry the word in a class or test id: .modal-card, .modal-actions, dialog-close.
+  const dialog = el({ eid: 'p1:dlg', tag: 'div', role: 'dialog', testid: 'product-dialog', cls: 'modal', kinds: ['dialog'], name: 'Bun Maska', text: 'Bun Maska A soft bun. ₹100 Add to cart Close' });
+  const card = el({ eid: 'p1:card', tag: 'div', cls: 'modal-card', kinds: ['dialog'], text: 'Bun Maska A soft bun. ₹100 Add to cart Close', p: dialog.eid });
+  const actions = el({ eid: 'p1:actions', tag: 'div', cls: 'modal-actions', kinds: ['dialog'], text: 'Add to cart Close', p: card.eid });
+  const close = button({ eid: 'p1:close', testid: 'dialog-close', kinds: ['dialog'], name: 'Close', text: 'Close', p: actions.eid });
+  const open = button({ name: 'Details' });
+  const r = scene([open]);
+  // Children are recorded before their parents, as the in-page recorder does.
+  r.wait(1000).click(open).wait(40).snap([close, actions, card, dialog]).settle(100);
+  r.wait(1000).say('I should see a dialog');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'match');
+  assert.equal(c.verdict.element.testid, 'product-dialog');
+  assert.match(c.verdict.seen, /^A dialog is shown: "Bun Maska"/);
+});
+
+test('exists: something that was on the page earlier is named for what it was', () => {
+  const grid = el({ eid: 'p1:grid', tag: 'div', cls: 'product-grid' });
+  const card = el({ eid: 'p1:card', tag: 'article', role: 'article', testid: 'product-masala-chai', cls: 'product-card', text: 'Masala Chai ₹150 Add to cart', p: grid.eid });
+  const title = el({ eid: 'p1:title', tag: 'h3', role: 'heading', level: 3, name: 'Masala Chai', text: 'Masala Chai', p: card.eid });
+  const details = button({ eid: 'p1:details', name: 'Details for Masala Chai', p: card.eid });
+  const search = el({ eid: 'p1:search', tag: 'input', role: 'searchbox', name: 'Search', value: '' });
+  const r = scene([details, title, card, grid, search]);
+  r.wait(1000).fill({ ...search, value: 'chai' }, 'chai').wait(20).snap([], [details, title, card]).settle(100);
+  r.wait(1000).say('I should see Masala Chai');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+  assert.equal(c.verdict.seen, '"Masala Chai" heading is not on the page');
 });
 
 test('text on a kind: "the toast should say ..."', () => {

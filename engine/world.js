@@ -191,6 +191,20 @@ export class World {
     return null;
   }
 
+  /** Every element that was visible at some point, as it last looked while visible. */
+  everShown() {
+    if (this._everShown) return this._everShown;
+    const out = [];
+    for (const [, list] of this.hist) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const d = list[i].d;
+        if (d && d.vis) { out.push(d); break; }
+      }
+    }
+    this._everShown = out;
+    return out;
+  }
+
   // ---- actions ------------------------------------------------------------
 
   lastActionAtOrBefore(t) {

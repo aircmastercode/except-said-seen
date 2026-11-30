@@ -167,7 +167,7 @@
     var out = [];
     String(ids).split(/\s+/).forEach(function (id) {
       var n = id && document.getElementById(id);
-      if (n) out.push(squash(n.textContent));
+      if (n) out.push(spacedText(n));
     });
     return out.join(' ');
   }
@@ -176,7 +176,7 @@
     try {
       if (el.labels && el.labels.length) {
         var parts = [];
-        for (var i = 0; i < el.labels.length; i++) parts.push(squash(el.labels[i].textContent));
+        for (var i = 0; i < el.labels.length; i++) parts.push(spacedText(el.labels[i]));
         return parts.join(' ');
       }
     } catch (e) { /* some elements throw on .labels */ }
@@ -248,10 +248,26 @@
       head = el.querySelector(tag === 'tr' ? 'th, td' : 'h1, h2, h3, h4, h5, h6, [role="heading"], legend, caption, summary, [class*="title" i], [class*="heading" i], [class*="name" i], strong, b');
     } catch (e) { head = null; }
     if (head) {
-      var ht = squash(head.textContent);
+      // "<div class="name"><strong>Samosa</strong><span>₹90 each</span></div>": the title is the
+      // strong part, and words from separate elements are separate words.
+      var inner = null;
+      try { inner = head.querySelector('h1, h2, h3, h4, h5, h6, [role="heading"], strong, b'); } catch (e) { inner = null; }
+      var ht = spacedText(inner || head);
       if (ht && ht.length <= 60) return ht;
+      if (inner) { ht = spacedText(head); if (ht && ht.length <= 60) return ht; }
     }
     return TAG_REGION_LABEL[tag] || '';
+  }
+
+  /** Text of a subtree with a space wherever an element boundary separates two pieces. */
+  function spacedText(node) {
+    var out = '';
+    try {
+      var tw = document.createTreeWalker(node, 4 /* NodeFilter.SHOW_TEXT */);
+      var n;
+      while ((n = tw.nextNode())) out += ' ' + n.data;
+    } catch (e) { out = node.textContent || ''; }
+    return squash(out);
   }
 
   function isVisible(el, cs) {

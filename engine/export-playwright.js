@@ -54,22 +54,26 @@ function groupLocator(members, container) {
   if (!members || !members.length) return null;
   const attr = members[0].testidAttr || 'data-testid';
   const tids = members.map((m) => m.testid).filter(Boolean);
-  let sel = null;
+  const tag = members.every((m) => m.tag === members[0].tag) ? members[0].tag : '';
+  const sets = members.map((m) => String(m.cls || '').split(/\s+/).filter((c) => c && !STATE_CLASS.test(c) && /^[A-Za-z_][\w-]*$/.test(c)));
+  const classes = sets[0].filter((c) => sets.every((s) => s.includes(c))).slice(0, 2).map((c) => '.' + cssIdent(c)).join('');
+  let byId = '';
   if (tids.length === members.length) {
-    if (new Set(tids).size === 1) sel = `[${attr}="${tids[0]}"]`;
-    else {
+    if (new Set(tids).size === 1) {
+      // An id shared by several elements names the family. On a single element it may name
+      // only that one, so the class is the better description of "things like this".
+      if (members.length > 1 || !classes) byId = `[${attr}="${tids[0]}"]`;
+    } else {
       let prefix = tids[0];
       for (const t of tids) while (!t.startsWith(prefix)) prefix = prefix.slice(0, -1);
-      if (prefix.length >= 3) sel = `[${attr}^="${prefix}"]`;
+      if (prefix.length >= 3) byId = `[${attr}^="${prefix}"]`;
     }
   }
-  if (!sel) {
-    const sets = members.map((m) => String(m.cls || '').split(/\s+/).filter((c) => c && !STATE_CLASS.test(c)));
-    const common = sets[0].filter((c) => sets.every((s) => s.includes(c)));
-    const tag = members.every((m) => m.tag === members[0].tag) ? members[0].tag : '';
-    if (common.length) sel = `${tag}${common.slice(0, 3).map((c) => '.' + cssIdent(c)).join('')}`;
-    else if (tag && /^(?:li|tr|article|option)$/.test(tag)) sel = tag;
-  }
+  // Tag and class narrow an id prefix: "product-" alone would also match "product-grid".
+  let sel = null;
+  if (byId) sel = `${tag}${classes}${byId}`;
+  else if (classes) sel = `${tag}${classes}`;
+  else if (tag && /^(?:li|tr|article|option)$/.test(tag)) sel = tag;
   if (!sel) return null;
   const scope = container ? locatorOf(container) : null;
   return scope ? `${scope}.locator(${q(sel)})` : `page.locator(${q(sel)})`;
