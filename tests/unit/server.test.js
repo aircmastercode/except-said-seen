@@ -12,7 +12,7 @@ import crypto from 'node:crypto';
 import { loadConfig } from '../../server/config.js';
 import { createExpect } from '../../server/app.js';
 import { Hub } from '../../server/hub.js';
-import { resolveTarget } from '../../server/api.js';
+import { resolveTarget, followToFinalOrigin } from '../../server/api.js';
 import { injectRecorder } from '../../server/inject.js';
 import { transcribe } from '../../server/integrations/wispr-api.js';
 import { rewriteExpectation, llmStatus } from '../../server/integrations/llm.js';
@@ -393,6 +393,36 @@ test('the proxy makes a locked-down app recordable and keeps it on the proxy ori
   assert.equal(down.status, 502);
   assert.match(await down.text(), /EXPECT cannot reach http:\/\/127\.0\.0\.1:\d+/);
   await S.json(`/api/sessions/${id}`, { method: 'DELETE' });
+});
+
+test('an address that redirects to another origin is followed, so the page stays in the proxy', async () => {
+  // Like example.com -> www.example.com: the bare address only redirects.
+  const real = await serve((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><html><head><title>The real site</title></head><body><h1>Home</h1></body></html>');
+  });
+  const bare = await serve((req, res) => { res.writeHead(301, { location: `${real.url}${req.url}` }); res.end(); });
+
+  const created = await S.json('/api/sessions', { method: 'POST', body: { mode: 'proxy', url: `${bare.url}/` } });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.target.origin, real.url, 'the recording is of the site the address leads to');
+  const page = await fetch(`http://127.0.0.1:${S.config.proxyPort}/`, { redirect: 'manual' });
+  assert.equal(page.status, 200, 'no redirect leaves the proxy');
+  const html = await page.text();
+  assert.match(html, /<title>The real site<\/title>/);
+  assert.match(html, /data-expect-recorder/);
+  await S.json(`/api/sessions/${created.body.id}`, { method: 'DELETE' });
+
+  // An address that cannot be reached is kept as typed (the proxy then explains what is wrong).
+  await bare.close();
+  await real.close();
+  const typed = resolveTarget(`${bare.url}/`, S.config);
+  assert.deepEqual(await followToFinalOrigin(typed), typed);
+  // A redirect within the same origin changes nothing here; the proxy handles those itself.
+  const same = { url: 'http://a.test/', origin: 'http://a.test', upstream: 'http://a.test', path: '/', host: 'a.test' };
+  assert.deepEqual(await followToFinalOrigin(same, async () => ({ url: 'http://a.test/login', body: null })), same);
+  const moved = await followToFinalOrigin(same, async () => ({ url: 'https://www.a.test/', body: null }));
+  assert.deepEqual(moved, { url: 'https://www.a.test/', origin: 'https://www.a.test', upstream: 'https://www.a.test', path: '/', host: 'www.a.test' });
 });
 
 test('WebSockets are tunnelled through the proxy', { skip: typeof WebSocket === 'undefined' }, async () => {

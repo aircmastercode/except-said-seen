@@ -31,6 +31,26 @@ export function resolveTarget(input, config) {
   return { url: u.href, origin: u.origin, upstream, path: u.pathname + u.search + u.hash, host: u.host };
 }
 
+/**
+ * Where the address really lives. A site often answers its bare address with a redirect to
+ * another origin (example.com -> www.example.com, http -> https). A browser follows it; so
+ * does EXPECT, because otherwise that redirect would carry the page out of the proxy and the
+ * recorder with it. If the site cannot be reached now, the address is kept as typed.
+ */
+export async function followToFinalOrigin(t, fetchImpl = fetch) {
+  try {
+    const res = await fetchImpl(t.upstream + t.path.split('#')[0], { redirect: 'follow', signal: AbortSignal.timeout(6000), headers: { accept: 'text/html,*/*;q=0.8' } });
+    try { if (res.body) await res.body.cancel(); } catch { /* nothing to release */ }
+    const final = new URL(res.url);
+    if (!/^https?:$/.test(final.protocol) || final.origin === new URL(t.upstream).origin) return t;
+    // Inside Docker the app on this machine is reached as host.docker.internal; show it as typed.
+    const shown = new URL(final.href.replace('//host.docker.internal', '//localhost'));
+    return { url: shown.href, origin: shown.origin, upstream: final.origin, path: final.pathname + final.search, host: shown.host };
+  } catch {
+    return t;
+  }
+}
+
 function statusOf(ctx) {
   const { config, hub, state } = ctx;
   const demo = state.maps.demo;
@@ -93,7 +113,7 @@ export async function handleApi(req, res, ctx) {
       if (start && start.startsWith('/shop/')) target.start = start;
       if (body.build === 'fixed') { target.build = 'fixed'; target.label = 'Tapri demo shop, fixed build v1.4.3'; }
     } else if (mode === 'proxy') {
-      const t = resolveTarget(body.url, config);
+      const t = await followToFinalOrigin(resolveTarget(body.url, config));
       state.target = t.upstream;
       state.targetLabel = t.origin;
       target = { mode, url: t.url, origin: t.origin, path: start || t.path, basePath: '/', label: t.host };

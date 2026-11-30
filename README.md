@@ -176,7 +176,7 @@ A key left at its placeholder value counts as not set. The start screen shows th
 
 ```bash
 npm install          # development only: Playwright
-npm test             # 95 unit tests, about 6 seconds
+npm test             # 96 unit tests, about 6 seconds
 npm run test:e2e     # 18 browser tests in your installed Chrome, about 3 minutes
 ```
 
