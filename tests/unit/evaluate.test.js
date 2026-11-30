@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyze } from '../../engine/analyze.js';
 import { compareString, canon } from '../../engine/evaluate.js';
+import { toPlaywright } from '../../engine/export-playwright.js';
 import { Recording, el, check } from './helpers.js';
 
 const URL0 = 'http://localhost:3000/shop/cart';
@@ -692,6 +693,56 @@ test('network: of a POST and the GET that follows it, "the request" is the one t
   assert.equal(check(a, 0).status, 'match');
   assert.equal(check(a, 0).verdict.seen, 'POST /api/orders returned 201');
   assert.equal(check(a, 1).status, 'match');
+});
+
+// ---------------------------------------------------------------------------
+// found in a first real trial with the browser microphone
+// ---------------------------------------------------------------------------
+
+test('speech without commas: what was seen is not part of what was expected', () => {
+  const badge = (n) => el({ eid: 'p1:badge', tag: 'span', testid: 'cart-count', cls: 'badge', kinds: ['badge'], text: String(n) });
+  // As the browser's speech recogniser returned it: no punctuation, "the" heard as "what",
+  // "cart" as "card", "four" as "for".
+  const heard = "What card quantity must be three it's showing for";
+
+  const four = scene([badge(4)]);
+  four.wait(1000).say(heard, { source: 'browser-mic' });
+  const c = verdictOf(four);
+  assert.equal(c.status, 'mismatch');
+  assert.equal(c.verdict.seen, '"Cart count" badge shows 4');
+  assert.equal(c.headline, '"Cart count" badge shows 4 instead of 3');
+  assert.deepEqual(c.verdict.notes, ['heard "card", matched "cart"']);
+
+  // The same words when the page is right must match. They used to be compared as one long text.
+  const three = scene([badge(3)]);
+  three.wait(1000).say(heard, { source: 'browser-mic' });
+  assert.equal(verdictOf(three).status, 'match');
+});
+
+test('a sentence with the verb left out is still read: "the cart should only 1 quantity"', () => {
+  const badge = el({ tag: 'span', testid: 'cart-count', cls: 'badge', kinds: ['badge'], text: '2' });
+  const r = scene([badge, el({ tag: 'a', role: 'link', name: 'Cart', text: 'Cart' })]);
+  r.wait(1000).say('the cart should only 1 quantitiy');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+  assert.equal(c.headline, '"Cart count" badge shows 2 instead of 1');
+});
+
+test('a click on empty space is called that, and is replayed without hitting whatever is in the middle', () => {
+  const body = el({ eid: 'p1:body', tag: 'body', sel: 'body', text: 'Tapri Menu Cart 0 Menu Chai, coffee and something to go with it. 6 items Hot Masala Chai' });
+  const add = button({ testid: 'add-samosa', name: 'Add to cart', sel: '[data-testid="add-samosa"]', loc: { testid: 'add-samosa' } });
+  const r = scene([add, body]);
+  r.wait(500).click(body).settle(50);
+  r.wait(500).click(add).settle(50);
+  r.wait(500).say('no console errors');
+  const a = analyze(r.build());
+  assert.deepEqual(a.steps.map((s) => s.text).slice(1), ['Click an empty part of the page', 'Click "Add to cart" button']);
+  assert.equal(a.steps[1].background, true);
+  assert.equal(a.steps[2].background, undefined);
+  // Playwright's click() aims at the middle of the box, where a button may be; the event is sent to the page itself.
+  const spec = toPlaywright(a);
+  assert.match(spec, /\/\/ 2\. Click an empty part of the page\n\s+await page\.locator\('body'\)\.dispatchEvent\('click'\);/);
+  assert.match(spec, /await page\.getByTestId\('add-samosa'\)\.click\(\);/);
 });
 
 // ---------------------------------------------------------------------------

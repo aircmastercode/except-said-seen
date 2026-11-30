@@ -304,6 +304,9 @@ function stepCode(s, origin) {
     const combo = [...(s.mods || []).map((m) => KEY_MOD[m] || m), s.key === ' ' ? 'Space' : s.key].join('+');
     return [L && s.el && s.el.sel !== 'body' ? `await ${L}.press(${q(combo)});` : `await page.keyboard.press(${q(combo)});`];
   }
+  // A click on empty space is sent to that element directly. Playwright's click() aims at the
+  // middle of the box, where some button or link is likely to be.
+  if (s.background) return [`await ${L || "page.locator('body')"}.dispatchEvent('click');`];
   if (!L) return ['// (no stable locator was recorded for this step - add one here)'];
   switch (s.type) {
     case 'click': return [`await ${L}.click();`];

@@ -35,6 +35,8 @@ const FILLERS = /\b(?:um+|uh+|erm+|hmm+|you know|i mean|basically|actually|liter
 
 const UNIT = '(?:rupees?|rs|inr|dollars?|usd|bucks?|euros?|pounds?|percent|percentage|paise|paisa|cents?|px|pixels?|ms|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|days?)';
 const NUM = '-?\\d+(?:\\.\\d+)?';
+// Words that only say "this is a number of something": "1 quantity", "3 in number".
+const MEASURE = '(?:quantit\\w*|qty|counts?|numbers?|nos|pcs|pieces?|units?|in number|in total)';
 
 /** Pull quoted strings out so later normalisation cannot damage them. */
 function protectQuotes(raw) {
@@ -162,6 +164,16 @@ function canonicalize(input) {
     s = `${priced} should ${cost[2] || ''}be${cost[3]}`;
     if (indicative) return { s, mood: 'indicative' };
   }
+
+  // "the cart should only 1 quantity", "the list should 3 items": a number where the verb
+  // should be. Supply the verb the rest of the sentence implies.
+  s = s.replace(/\bshould (not )?(?:only |just |exactly |still |now )*(\d+(?:\.\d+)?)\b(.*)$/, (all, neg, num, rest) => {
+    const tail = rest.trim();
+    const things = /^[a-z]/.test(tail) && !new RegExp(`^(?:${UNIT}|${MEASURE})\\b`).test(tail);
+    return `should ${neg || ''}${things ? 'have' : 'be'} ${num}${rest}`;
+  });
+  // "should be 1 quantity": a measure word after the number adds nothing.
+  s = s.replace(new RegExp(`\\b(should (?:not )?(?:only |just |exactly )?(?:be|show|say|display|read) ${NUM}) ${MEASURE}$`), '$1');
 
   if (/\bshould\b/.test(s)) return { s, mood };
 
@@ -1191,6 +1203,32 @@ const QUESTION = /^(?:why|how come|what is|what happened|what the|is it|does it|
 const REASON_TAIL = /[, ]+(?:because|since|as long as|until|unless|so that|given that|even though|even if|although|considering|cause|coz|cuz) (?:i|we|it|the|this|that|there|my|no|a|an|all|you|nothing|they|its|every|each)\b.*$/;
 const REASON_LEAD = /^(?:because|since|given that|considering that|even though|although|as) (?:i|we|it|the|this|that|there|my|no|a|an|all|you|nothing|they)\b[^,]*,\s*/;
 
+const SEEN_LEAD = '(?:(?:and|but|though|while|whereas|however|yet|instead) )?(?:(?:right now|now|currently|actually|instead) )*(?:it|this|that|the page|the app)';
+const SEEN_ADV = '(?:currently |still |only |actually |just |now |instead )*';
+// "... it is showing 4", "... it says 4": unmistakably a report of what was seen.
+const SEEN_STRONG = new RegExp(`^(.*?\\S)[, ]+${SEEN_LEAD} (?:(?:is|was) ${SEEN_ADV}(?:showing|displaying|saying|giving|reading)|${SEEN_ADV}(?:shows|showed|displays|displayed|says|said|gives|gave|reads))\\b.*$`);
+// "... it is 4", "... it is enabled": could also be part of a message the page should show.
+const SEEN_WEAK = new RegExp(`^(.*?\\S)[, ]+${SEEN_LEAD} (?:is|was|has|had|stays|stayed|remains|remained)\\b.+$`);
+
+/** Cut "<expectation> it is showing <what I saw>" down to the expectation. */
+function dropTrailingObservation(sentence, env) {
+  const strong = SEEN_STRONG.exec(sentence);
+  const m = strong || SEEN_WEAK.exec(sentence);
+  if (!m) return sentence;
+  const head = m[1].trim();
+  // The part before must be a whole expectation: "should say it is showing" is not cut.
+  if (!(hasModal(head) || INF_RX.test(head))) return sentence;
+  if (VERBAL_BEFORE_NOT.test(head) || QUOTING_BEFORE_NOT.test(head)) return sentence;
+  if (!strong) {
+    // "should say sorry it is closed": only drop "it is ..." when a number or a state is
+    // expected, never when the expectation is free text the words could belong to.
+    const parsed = parseClause(head, env).filter((e) => e.kind !== 'note');
+    const freeText = (e) => (e.kind === 'text' && e.valueType !== 'number') || (e.kind === 'exists' && (e.text || !e.target || !e.target.kindOf));
+    if (!parsed.length || parsed.some(freeText)) return sentence;
+  }
+  return head;
+}
+
 function parseSentence(sentenceIn, env) {
   const results = [];
   const { s: lead0, stripped: hadLeadIn } = stripLeadIns(sentenceIn);
@@ -1221,6 +1259,10 @@ function parseSentence(sentenceIn, env) {
       sentence = a.trim();
     }
   }
+
+  // Speech has no commas: "cart quantity must be three it is showing four". What follows the
+  // expectation is what the speaker saw, not more of what they expected.
+  sentence = dropTrailingObservation(sentence, sentEnv);
 
   // "an error, not success"
   let notTail = null;

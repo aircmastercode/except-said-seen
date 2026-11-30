@@ -1,8 +1,8 @@
 // Recorded actions -> the numbered "Steps to reproduce" a human would write.
 
-import { labelOf, nameOf } from './describe.js';
+import { labelOf, nameOf, isInteractive, isGeneratedId } from './describe.js';
 import { pathOf } from './world.js';
-import { truncate } from './text.js';
+import { truncate, squash } from './text.js';
 
 const KEY_NAMES = { ' ': 'Space', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowLeft: 'Left arrow', ArrowRight: 'Right arrow', Escape: 'Escape', Enter: 'Enter' };
 
@@ -11,8 +11,22 @@ function keyName(a) {
   return [...mods, KEY_NAMES[a.key] || a.key].join('+');
 }
 
+/**
+ * A click that landed on no control: the page background, or a large unnamed wrapper.
+ * It is named for what it was ("an empty part of the page"), not by the text of everything
+ * inside the wrapper.
+ */
+export function isBackgroundClick(a) {
+  const el = a && a.el;
+  if (!el || !/^(?:click|dblclick|rclick)$/.test(a.type)) return false;
+  if (/^(?:body|html|main)$/.test(el.tag || '') || el.role === 'main') return true;
+  const stableId = el.testid || (isGeneratedId(el.id) ? '' : el.id);
+  return !isInteractive(el) && !el.name && !el.label && !stableId && squash(el.text || '').length > 200;
+}
+
 /** Imperative form, for the steps list: `Click "Place order" button`. */
 export function describeAction(a) {
+  if (isBackgroundClick(a)) return 'Click an empty part of the page';
   const lbl = a.el ? labelOf(a.el, { ctx: true }) : 'the page';
   switch (a.type) {
     case 'click': return `Click ${lbl}`;
@@ -34,6 +48,7 @@ export function describeAction(a) {
 /** Past tense, for "0.4s after you clicked ...". */
 export function triggerPhrase(a) {
   if (!a) return 'the page loaded';
+  if (isBackgroundClick(a)) return 'you clicked an empty part of the page';
   const name = a.el ? `"${truncate(nameOf(a.el), 40)}"` : 'the page';
   switch (a.type) {
     case 'click': return `you clicked ${name}`;
@@ -85,7 +100,7 @@ export function buildSteps(world) {
   if (first) items.push({ t: first.t, type: 'open', text: `Open ${first.url}`, url: first.url });
 
   for (const a of world.actions) {
-    items.push({ t: a.t, type: a.type, text: describeAction({ ...a, el: settledElement(world, a) }), actionId: a.id, action: a });
+    items.push({ t: a.t, type: a.type, text: describeAction({ ...a, el: settledElement(world, a) }), actionId: a.id, action: a, background: isBackgroundClick(a) || undefined });
   }
 
   // Page loads the user caused directly (typed a URL, hit reload) rather than by clicking something.

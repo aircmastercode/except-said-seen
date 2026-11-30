@@ -182,6 +182,20 @@ const TABLE = [
   ["I should see 10% off", "exists present @10 percent off"],
   ["the cart should be empty", "state empty @cart"],
   ["the first product should be masala chai", "text equals \"masala chai\" @product #1"],
+  // Speech arrives without commas, and typed sentences drop words. From a first real trial.
+  ["the cart should only 1 quantitiy", "text eq 1 @cart"],
+  ["cart should 2", "text eq 2 @cart"],
+  ["the total should 300 rupees", "text eq 300 INR @total"],
+  ["the list should 3 items", "count eq 3 @items in list"],
+  ["cart quantity must be three it's showing four", "text eq 3 @cart quantity"],
+  ["What card quantity must be three it's showing for", "text eq 3 @what card quantity"],
+  ["the total should be 300 it shows 290", "text eq 300 @total"],
+  ["the cart count should be two right now it says one", "text eq 2 @cart count"],
+  ["the button should be disabled it is enabled", "state disabled @button"],
+  ["I should see an error it is showing success", "exists present [error]"],
+  ["the total should go down it stayed the same", "change decrease @total"],
+  ["the heading should say it is working", "text contains \"it is working\" @heading"],
+  ["the message should say sorry it is closed", "text contains \"sorry it is closed\" [toast]"],
 ];
 
 test(`parser reads ${TABLE.length} phrasings as intended`, () => {
