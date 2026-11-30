@@ -165,6 +165,10 @@ function canonicalize(input) {
     return { s: `${inf[1].trim()} should ${inf[2] || ''}${inf[3]}${inf[4]}`.replace(/\s+/g, ' ').trim(), mood };
   }
 
+  // "an error saying first name is required": the verb belongs to the quoted message, not to the sentence.
+  const quotedMessage = splitSaying(s);
+  if (quotedMessage && splitKind(quotedMessage.head.replace(ARTICLE, ''))) return { s, mood: 'elliptical' };
+
   // Indicative statements: "the cart count is 2", "the button says pay", "there are 3 items".
   mood = 'indicative';
   let r = /^there (?:is|are|was|were) (not )?(.*)$/.exec(s);
@@ -977,6 +981,14 @@ function parseElliptical(clauseIn, env) {
   if (net) return [net];
 
   if (/^(?:nothing|no change|no changes|nothing happens|nothing changes)$/.test(c)) return [exp('activity', { op: 'nothing' })];
+
+  // "an error saying first name is required": a message and its words, before anything else
+  // gets a chance to read "required" as a state.
+  const message = splitSaying(c);
+  if (message && splitKind(message.head.replace(ARTICLE, ''))) {
+    const o = parseObject(c, false, env);
+    if (o) return [o];
+  }
 
   const no = /^(?:no|zero|not|without|not any|not a|not an|never) (.+)$/.exec(c);
   if (no) {

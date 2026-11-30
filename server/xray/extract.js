@@ -198,7 +198,8 @@ function scanLines(lines, file, ext, rec) {
     // Test ids written anywhere (object literals, template strings, helper calls).
     const trx = /(data-testid|data-test-id|data-test|data-cy|data-qa|data-e2e)['"]?\s*[:=]\s*\{?\s*(['"`])((?:(?!\2).){1,120})\2/g;
     let t;
-    while ((t = trx.exec(line))) rec.looseTestids.push({ attr: t[1], value: dynamic(t[3]), dynamic: /\$\{|\{\{/.test(t[3]), file, line: no, fn });
+    // Selectors inside test files point at elements; they do not define them.
+    while (!test && (t = trx.exec(line))) rec.looseTestids.push({ attr: t[1], value: dynamic(t[3]), dynamic: /\$\{|\{\{/.test(t[3]), file, line: no, fn });
 
     // String literals: UI text, and identifier-like strings (test ids passed through helpers).
     const srx = /(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g;

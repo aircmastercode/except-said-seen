@@ -66,10 +66,10 @@ function toTarget(value, target, proxyOrigin) {
  * of the studio's port (app.localhost).
  * @param {{ hub: object, settings: object, getTarget: () => string }} deps
  */
-export function createProxyHandlers({ hub, settings, getTarget }) {
+export function createProxyHandlers({ hub, settings, config, getTarget }) {
   const onRequest = async (req, res) => {
     try {
-      if (await handleExpect(req, res, { hub, settings })) return;
+      if (await handleExpect(req, res, { hub, settings, config })) return;
     } catch (err) {
       if (!res.headersSent) { res.writeHead(err.status || 500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: err.message })); }
       return;

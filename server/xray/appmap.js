@@ -320,7 +320,7 @@ export class AppMap {
         follow(m.file, m.line, 78);
       }
       for (const src of this.elementsFor(d)) {
-        add(src.file, src.line, 55, `${labelFor(d)} is defined here`);
+        add(src.file, src.line, 55, `${labelFor(d)} is ${src.tag ? 'defined' : 'created or looked up'} here`);
         if (e.kind !== 'state') follow(src.file, src.line, 72);
       }
       for (const key of [d.testid, d.id].filter(Boolean)) {

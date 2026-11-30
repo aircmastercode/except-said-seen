@@ -36,7 +36,10 @@ export function nameOf(d) {
   const stableId = d.testid || (isGeneratedId(d.id) ? '' : d.id);
   if (d.name && !(looksLikeValue(d.name) && stableId)) return truncate(d.name, 60);
   if (d.label) return truncate(d.label, 60);
-  if (text && text.length <= 48 && !(looksLikeValue(text) && stableId)) return text;
+  // No accessible name: what a developer called it is steadier than what it currently shows
+  // (a status line is "Status", whatever it says right now).
+  if (stableId && humanize(stableId)) return humanize(stableId);
+  if (text && text.length <= 48) return text;
   if (d.placeholder) return truncate(d.placeholder, 60);
   if (stableId) return humanize(stableId);
   if (d.nameAttr) return humanize(d.nameAttr);

@@ -1,0 +1,469 @@
+// Said vs Seen, one behaviour at a time. Each test builds a small recording and checks the verdict.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { analyze } from '../../engine/analyze.js';
+import { compareString, canon } from '../../engine/evaluate.js';
+import { Recording, el, check } from './helpers.js';
+
+const URL0 = 'http://localhost:3000/shop/cart';
+
+/** A recording that has loaded a page with the given elements and performed one click. */
+function scene(els, { url = URL0, title = 'Shop' } = {}) {
+  const r = new Recording();
+  r.page(url, title).full(els);
+  return r;
+}
+const button = (props) => el({ tag: 'button', role: 'button', ...props });
+const verdictOf = (r, i = 0, j = 0) => check(analyze(r.build()), i, j);
+
+// ---------------------------------------------------------------------------
+// counting
+// ---------------------------------------------------------------------------
+
+function cartWith(n) {
+  const cart = el({ eid: 'p1:cart', tag: 'ul', role: 'list', testid: 'cart-lines', name: 'Cart items', cls: 'cart-lines' });
+  const lines = [];
+  for (let i = 0; i < n; i++) lines.push(el({ eid: `p1:line${i}`, tag: 'li', role: 'listitem', cls: 'cart-line', testid: `cart-line-${i}`, text: `Item ${i} ₹100`, p: cart.eid }));
+  return [cart, ...lines];
+}
+
+test('count: items are counted as elements, within the place that was named', () => {
+  const r = scene(cartWith(3));
+  r.wait(1000).say('there should be 2 items in the cart');
+  r.wait(1000).say('the cart should have 3 items');
+  r.wait(1000).say('there should be at least 2 items in the cart');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'mismatch');
+  assert.equal(check(a, 0).verdict.actual, 3);
+  assert.match(check(a, 0).verdict.seen, /^3 found/);
+  assert.equal(check(a, 0).headline, '3 × "items" in "cart" instead of 2');
+  assert.equal(check(a, 1).status, 'match');
+  assert.equal(check(a, 2).status, 'match');
+});
+
+test('count: an empty container counts as zero', () => {
+  const empty = el({ tag: 'div', testid: 'cart-empty', cls: 'empty cart', name: 'Cart', text: 'Your cart is empty.' });
+  const r = scene([empty]);
+  r.wait(1000).say('there should be no items in the cart');
+  r.wait(1000).say('there should be 2 items in the cart');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 1).status, 'mismatch');
+});
+
+test('count: a number written on the page is used when the things themselves cannot be counted', () => {
+  const r = scene([el({ tag: 'p', testid: 'result-count', text: '6 results' })]);
+  r.wait(1000).say('there should be 6 results');
+  r.wait(1000).say('I should see 4 results');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 1).status, 'mismatch');
+  assert.match(check(a, 1).verdict.seen, /says "6 results"/);
+});
+
+// ---------------------------------------------------------------------------
+// change over time
+// ---------------------------------------------------------------------------
+
+function totalScene() {
+  const total = (v) => el({ eid: 'p1:total', tag: 'span', testid: 'cart-total', text: `₹${v}`, sel: '[data-testid="cart-total"]' });
+  const remove = button({ eid: 'p1:remove', testid: 'remove-samosa', name: 'Remove Samosa' });
+  return { total, remove };
+}
+
+test('change: "should go down" compares the value before the action with the value after', () => {
+  const { total, remove } = totalScene();
+  const r = scene([total(390), remove]);
+  r.wait(1500).click(remove).wait(50).snap([total(300)]).settle(60);
+  r.wait(1500).say('the total should go down');
+  r.wait(500).say('the total should decrease by 90');
+  r.wait(500).say('the total should stay the same');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.match(check(a, 0).verdict.seen, /went from 390 to 300/);
+  assert.equal(check(a, 1).status, 'match');
+  assert.equal(check(a, 2).status, 'mismatch');
+});
+
+test('change: a stale value is reported as having stayed', () => {
+  const { total, remove } = totalScene();
+  const r = scene([total(390), remove]);
+  r.wait(1500).click(remove).settle(150);
+  r.wait(1500).say('the total should go down');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+  assert.match(c.verdict.seen, /stayed at 390/);
+});
+
+test('change: without a preceding action there is nothing to compare, and EXPECT says so', () => {
+  const { total } = totalScene();
+  const r = scene([total(300)]);
+  r.wait(1000).say('the total should go up');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'unverified');
+  assert.match(c.verdict.seen, /no action before this/);
+});
+
+// ---------------------------------------------------------------------------
+// where you are
+// ---------------------------------------------------------------------------
+
+test('url: "on the X page" is satisfied by the address, or by the page heading', () => {
+  const r = scene([el({ tag: 'h1', role: 'heading', level: 1, text: 'Your cart' })]);
+  r.wait(1000).say('I should be on the cart page');
+  r.wait(500).say('I should be on the checkout page');
+  r.wait(500).say('I should not be on the checkout page');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 1).status, 'mismatch');
+  assert.match(check(a, 1).verdict.seen, /You are on \/shop\/cart/);
+  assert.equal(check(a, 2).status, 'match');
+
+  const byHeading = scene([el({ tag: 'h1', role: 'heading', level: 1, text: 'Order confirmed' })], { url: 'http://localhost:3000/shop/orders/1042' });
+  byHeading.wait(1000).say('I should be on the order confirmed page');
+  const c = verdictOf(byHeading);
+  assert.equal(c.status, 'match');
+  assert.deepEqual(c.verdict.notes, ['matched the page heading, not the URL']);
+});
+
+test('url: staying put, navigating and reloading are told apart', () => {
+  const go = button({ name: 'Checkout' });
+  const r = scene([go]);
+  r.wait(1000).click(go).wait(30).nav('http://localhost:3000/shop/checkout').settle(100);
+  r.wait(1000).say('I should stay on the same page');
+  r.wait(500).say('the url should contain /checkout');
+  r.wait(500).say('the page should not reload');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'mismatch');
+  assert.match(check(a, 0).verdict.seen, /from \/shop\/cart to \/shop\/checkout/);
+  assert.equal(check(a, 1).status, 'match');
+  assert.equal(check(a, 2).status, 'match');
+});
+
+test('title', () => {
+  const r = scene([], { title: 'Checkout - Tapri' });
+  r.wait(1000).say('the page title should contain checkout');
+  r.wait(500).say('the page title should be Orders');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 1).status, 'mismatch');
+});
+
+// ---------------------------------------------------------------------------
+// network and console
+// ---------------------------------------------------------------------------
+
+test('network: status, whether it was called, and "nothing failed"', () => {
+  const save = button({ name: 'Save' });
+  const r = scene([save]);
+  r.wait(1000).click(save).wait(20).net('GET', '/api/profile', 200).wait(10).net('POST', '/api/profile', 500, { resBody: '{"error":"boom"}' }).settle(100);
+  r.wait(1000).say('the profile request should return 200');   // the POST is the one that matters, and it is last
+  r.wait(300).say('it should call the profile api');
+  r.wait(300).say('the orders api should not be called');
+  r.wait(300).say('no failed requests');
+  r.wait(300).say('the payments api should return 200');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'mismatch');
+  assert.match(check(a, 0).verdict.seen, /POST \/api\/profile returned 500 - \{"error":"boom"\}/);
+  assert.equal(check(a, 1).status, 'match');
+  assert.equal(check(a, 2).status, 'match');
+  assert.equal(check(a, 3).status, 'mismatch');
+  assert.equal(check(a, 4).status, 'mismatch');
+  assert.match(check(a, 4).verdict.seen, /No matching request was sent/);
+});
+
+test('console: clean means clean', () => {
+  const r = scene([]);
+  r.wait(1000).say('no console errors');
+  assert.equal(verdictOf(r).status, 'match');
+});
+
+// ---------------------------------------------------------------------------
+// things appearing and disappearing
+// ---------------------------------------------------------------------------
+
+const toast = (kind, text, vis = 1) => el({ eid: 'p1:toast', tag: 'div', role: 'status', testid: 'toast', cls: `toast ${kind}`, kinds: ['toast', kind], text, vis });
+
+test('exists: a toast that came and went before you finished speaking still counts as shown', () => {
+  const save = button({ name: 'Save' });
+  const r = scene([save, toast('success', '', 0)]);
+  r.wait(1000).click(save).wait(100).snap([toast('success', 'Saved!')]).settle(50);
+  r.wait(2000).snap([toast('success', 'Saved!', 0)]);
+  r.wait(500).say('I should see a success message', { speakMs: 2000 });
+  const c = verdictOf(r);
+  assert.equal(c.status, 'match');
+  assert.match(c.verdict.seen, /"Saved!"/);
+  assert.match(c.verdict.notes.join(' '), /gone again/);
+});
+
+test('exists: "should not see" is violated by something that appeared, even briefly', () => {
+  const save = button({ name: 'Save' });
+  const r = scene([save, toast('error', '', 0)]);
+  r.wait(1000).click(save).wait(100).snap([toast('error', 'Could not save')]).settle(50);
+  r.wait(1500).say('there should not be any error');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+  assert.match(c.verdict.seen, /An error message appeared .*"Could not save"/);
+});
+
+test('exists: "should go away" fails while it is still there', () => {
+  const spinner = el({ tag: 'div', role: 'progressbar', cls: 'spinner', kinds: ['spinner'], name: 'Loading' });
+  const load = button({ name: 'Load' });
+  const r = scene([load]);
+  r.wait(1000).click(load).wait(50).snap([spinner]).settle(100);
+  r.wait(1500).say('the spinner should go away');
+  assert.equal(verdictOf(r).status, 'mismatch');
+
+  const done = scene([load]);
+  done.wait(1000).click(load).wait(50).snap([spinner]).wait(400).snap([], [spinner]).settle(100);
+  done.wait(1500).say('the spinner should go away');
+  assert.equal(verdictOf(done).status, 'match');
+});
+
+test('exists: a named element that is in the page but hidden is reported as hidden', () => {
+  const dialog = el({ tag: 'div', role: 'dialog', testid: 'product-dialog', name: 'Bun Maska', kinds: ['dialog'], vis: 0 });
+  const r = scene([dialog, button({ name: 'Details' })]);
+  r.wait(1000).say('the product dialog should be visible');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+});
+
+test('exists: "I should see <words>" falls back to looking for those words on the page', () => {
+  const r = scene([el({ tag: 'p', text: 'Order placed! Thank you.' })]);
+  r.wait(1000).say('I should see order placed');
+  r.wait(300).say('it should say payment declined');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 1).status, 'mismatch');
+});
+
+test('exists: the message is the element that carries the words, not the close button inside it', () => {
+  // The shape of a real third-party error banner: a container, a heading with the text, a dismiss button, an icon.
+  const container = el({ eid: 'p1:c', tag: 'div', cls: 'error-message-container error', kinds: ['error'], text: 'Error: First Name is required' });
+  const h3 = el({ eid: 'p1:h3', tag: 'h3', role: 'alert', testid: 'error', kinds: ['toast', 'error'], text: 'Error: First Name is required', p: container.eid });
+  const dismiss = button({ eid: 'p1:x', testid: 'error-button', cls: 'error-button', kinds: ['error'], name: 'Dismiss error', p: h3.eid });
+  const icon = el({ eid: 'p1:i', tag: 'svg', role: 'img', cls: 'error_icon', kinds: ['error'] });
+  const go = button({ name: 'Continue' });
+  const r = scene([go]);
+  r.wait(1000).click(go).wait(40).snap([dismiss, icon, h3, container]).settle(100);
+  r.wait(1000).say('I expect an error saying first name is required');
+  r.wait(300).say('I expect an error saying last name is required');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.match(check(a, 0).verdict.seen, /"Error: First Name is required"/);
+  assert.equal(check(a, 1).status, 'mismatch');
+  assert.match(check(a, 1).verdict.seen, /did appear, but it says "Error: First Name is required"/);
+});
+
+test('text on a kind: "the toast should say ..."', () => {
+  const save = button({ name: 'Save' });
+  const r = scene([save, toast('success', '', 0)]);
+  r.wait(1000).click(save).wait(100).snap([toast('success', 'Order placed!')]).settle(50);
+  r.wait(1000).say('the toast should say order placed');
+  r.wait(300).say('the toast should say payment failed');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 1).status, 'mismatch');
+
+  const none = scene([save]);
+  none.wait(1000).click(save).settle(100);
+  none.wait(1000).say('the toast should say saved');
+  assert.match(verdictOf(none).verdict.seen, /No notification is shown/);
+});
+
+// ---------------------------------------------------------------------------
+// which element was meant
+// ---------------------------------------------------------------------------
+
+test('"this" is the element under the pointer; "it" is the element just used', () => {
+  const badge = el({ eid: 'p1:badge', tag: 'span', testid: 'cart-count', cls: 'badge', text: '1' });
+  const add = button({ eid: 'p1:add', name: 'Add to cart', st: { disabled: true } });
+  const r = scene([badge, add]);
+  r.wait(1000).click(add).settle(100);
+  r.wait(1000).say('this should say 2', { pointer: badge });
+  r.wait(300).say('it should be disabled');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'mismatch');
+  assert.equal(check(a, 0).verdict.element.testid, 'cart-count');
+  assert.match(check(a, 0).verdict.notes.join(' '), /under your pointer/);
+  assert.equal(check(a, 1).status, 'match');
+  assert.match(check(a, 1).verdict.notes.join(' '), /you last used/);
+});
+
+test('"this" with no pointer says what to do instead of guessing', () => {
+  const r = scene([el({ tag: 'span', text: '1' })]);
+  r.wait(1000).say('this should say 2');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'unverified');
+  assert.match(c.verdict.seen, /Hover the element while you speak/);
+});
+
+test('a mis-heard word still finds the element, and the report says how it was matched', () => {
+  const r = scene([el({ tag: 'span', testid: 'cart-count', cls: 'badge', text: '1' })]);
+  r.wait(1000).say('the card count should be 1');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'match');
+  assert.deepEqual(c.verdict.notes, ['heard "card", matched "cart"']);
+});
+
+test('"all"/"both" requires every one; an ordinal picks one', () => {
+  const b1 = button({ name: 'Save draft', cls: 'btn', st: { disabled: true }, box: [0, 10, 80, 30] });
+  const b2 = button({ name: 'Save and publish', cls: 'btn', st: {}, box: [0, 60, 80, 30] });
+  const r = scene([b1, b2]);
+  r.wait(1000).say('both save buttons should be disabled');
+  r.wait(300).say('the first save button should be disabled');
+  r.wait(300).say('the second save button should be disabled');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'mismatch');
+  assert.match(check(a, 0).verdict.seen, /1 of 2 do not/);
+  assert.equal(check(a, 1).status, 'match');
+  assert.equal(check(a, 2).status, 'mismatch');
+});
+
+test('"name and email should be empty" checks each field', () => {
+  const name = el({ tag: 'input', role: 'textbox', label: 'Name', nameAttr: 'name', value: '' });
+  const email = el({ tag: 'input', role: 'textbox', label: 'Email', nameAttr: 'email', value: 'a@b.co' });
+  const r = scene([name, email]);
+  r.wait(1000).say('name and email should be empty');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+  assert.equal(c.verdict.parts.map((p) => p.status).join(','), 'match,mismatch');
+  assert.match(c.verdict.seen, /"Email" field contains "a@b.co"/);
+});
+
+test('an unknown name is "could not verify"; a known thing that is missing is a mismatch', () => {
+  const r = scene([el({ tag: 'span', testid: 'cart-count', text: '1' })]);
+  r.wait(1000).say('the wishlist count should be 2');
+  const unknown = verdictOf(r);
+  assert.equal(unknown.status, 'unverified');
+  assert.match(unknown.verdict.seen, /Nothing on the page matched "wishlist count"/);
+
+  const badge = el({ eid: 'p1:b', tag: 'span', testid: 'cart-count', cls: 'badge', text: '1' });
+  const clear = button({ name: 'Clear' });
+  const gone = scene([badge, clear]);
+  gone.wait(1000).click(clear).wait(40).snap([], [badge]).settle(100);
+  gone.wait(1000).say('the cart count should be 1');
+  const missing = verdictOf(gone);
+  assert.equal(missing.status, 'mismatch');
+  assert.match(missing.verdict.seen, /"Cart count".* is not on the page/);
+});
+
+test('the source can vouch for an element that never rendered', () => {
+  const r = scene([button({ name: 'Add' })]);
+  r.wait(1000).say('the shopping cart badge should be 1');
+  const a = analyze(r.build(), { sourceLookup: (t) => (t.tokens.includes('badge') ? { where: 'src/CartButton.jsx:26', what: 'data-test="shopping-cart-badge"' } : null) });
+  const c = check(a, 0);
+  assert.equal(c.status, 'mismatch');
+  assert.match(c.verdict.seen, /The source defines it \(data-test="shopping-cart-badge" at src\/CartButton\.jsx:26\), but it was not rendered/);
+});
+
+// ---------------------------------------------------------------------------
+// states
+// ---------------------------------------------------------------------------
+
+test('state: checked, empty, and states that do not apply', () => {
+  const terms = el({ tag: 'input', role: 'checkbox', type: 'checkbox', label: 'Accept terms', st: { checkable: true } });
+  const email = el({ tag: 'input', role: 'textbox', label: 'Email', value: '' });
+  const heading = el({ tag: 'h1', role: 'heading', level: 1, text: 'Checkout' });
+  const r = scene([terms, email, heading]);
+  r.wait(1000).say('the terms checkbox should be checked');
+  r.wait(300).say('the email field should be empty');
+  r.wait(300).say('the checkout heading should be checked');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'mismatch');
+  assert.match(check(a, 0).verdict.seen, /is not checked/);
+  assert.equal(check(a, 1).status, 'match');
+  assert.equal(check(a, 2).status, 'unverified');
+});
+
+// ---------------------------------------------------------------------------
+// timing
+// ---------------------------------------------------------------------------
+
+test('"when I click pay, ..." said before clicking waits for that click', () => {
+  const pay = button({ eid: 'p1:pay', name: 'Pay', testid: 'pay' });
+  const error = el({ tag: 'p', role: 'alert', cls: 'error', kinds: ['toast', 'error'], text: 'Card declined' });
+  const r = scene([pay]);
+  r.wait(1000).say('when I click pay, it should show an error');
+  const live = analyze(r.build({ stopped: false }), { now: r.t + 3000 });
+  assert.equal(check(live, 0).status, 'pending');
+  assert.match(check(live, 0).verdict.seen, /Waiting for your next action/);
+
+  r.wait(1500).click(pay).wait(60).snap([error]).settle(80);
+  const done = analyze(r.build());
+  assert.equal(check(done, 0).status, 'match');
+  assert.equal(check(done, 0).timing.anchor, 'next');
+
+  // The same sentence said after the click refers to the click that just happened.
+  const after = scene([pay]);
+  after.wait(1000).click(pay).wait(60).snap([error]).settle(80);
+  after.wait(1500).say('when I click pay, it should show an error');
+  assert.equal(check(analyze(after.build()), 0).timing.anchor, 'now');
+});
+
+test('"when I ..." with no action afterwards is not judged', () => {
+  const r = scene([button({ name: 'Pay' })]);
+  r.wait(1000).say('when I click pay, it should show an error');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'unverified');
+  assert.match(c.verdict.seen, /recording ended before one/);
+});
+
+test('something that lands a beat after you finish speaking still counts', () => {
+  const save = button({ name: 'Save' });
+  const r = scene([save, toast('success', '', 0)]);
+  r.wait(1000).click(save).settle(160);
+  r.wait(40).say('I should see a success message', { speakMs: 100 });
+  r.wait(500).snap([toast('success', 'Saved')]);            // half a second later
+  assert.equal(verdictOf(r).status, 'match');
+});
+
+// ---------------------------------------------------------------------------
+// activity and outcome
+// ---------------------------------------------------------------------------
+
+test('"nothing should happen" lists what did', () => {
+  const b = button({ name: 'Disabled-looking button' });
+  const quiet = scene([b]);
+  quiet.wait(1000).click(b).settle(200);
+  quiet.wait(1000).say('nothing should happen');
+  assert.equal(verdictOf(quiet).status, 'match');
+
+  const noisy = scene([b]);
+  noisy.wait(1000).click(b).wait(20).net('POST', '/api/delete', 200).wait(30).snap([toast('success', 'Deleted')]).settle(100);
+  noisy.wait(1000).say('nothing should happen');
+  const c = verdictOf(noisy);
+  assert.equal(c.status, 'mismatch');
+  assert.match(c.verdict.seen, /POST \/api\/delete was sent/);
+  assert.match(c.verdict.seen, /"Deleted" appeared/);
+});
+
+test('outcome: "the payment should fail" against a page that claims success', () => {
+  const pay = button({ name: 'Pay' });
+  const r = scene([pay, toast('success', '', 0)]);
+  r.wait(1000).click(pay).wait(20).net('POST', '/api/pay', 402).wait(40).snap([toast('success', 'Payment complete')]).settle(100);
+  r.wait(1000).say('the payment should fail');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+  assert.match(c.verdict.seen, /reported success: "Payment complete", even though POST \/api\/pay returned 402/);
+});
+
+// ---------------------------------------------------------------------------
+// string comparison
+// ---------------------------------------------------------------------------
+
+test('spoken text is compared without regard to case, punctuation or spacing', () => {
+  assert.equal(compareString('Order placed!', 'equals', 'order placed').ok, true);
+  assert.equal(compareString('Sign in', 'contains', 'signin').ok, true);
+  assert.equal(compareString('Add two items', 'equals', 'add 2 items').ok, true);
+  assert.equal(compareString('Pay later', 'equals', 'pay').ok, false);
+  assert.equal(compareString('Display settings', 'contains', 'pay').ok, false, '"pay" is not a word in "display"');
+  assert.equal(canon('  Total:   ₹1,499.00 '), 'total ₹1 499.00');
+});
+
+test('a mis-heard word is tolerated in unquoted text, never in quoted text', () => {
+  const loose = compareString('Order placed', 'contains', 'oder placed');
+  assert.deepEqual(loose, { ok: true, fuzzy: true });
+  assert.equal(compareString('Order placed', 'contains', 'oder placed', true).ok, false);
+});

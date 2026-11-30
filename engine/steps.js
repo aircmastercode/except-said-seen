@@ -57,28 +57,22 @@ export function triggerPhrase(a) {
 function settledElement(world, a) {
   const el = a.el;
   if (!el || !el.eid) return el;
+  // Only relevant when the same element was acted on moments earlier.
+  const earlier = world.actions.filter((p) => p.el && p.el.eid === el.eid && p.t < a.t && a.t - p.t < 2500).pop();
+  if (!earlier) return el;
   const versions = (world.hist.get(el.eid) || []).filter((v) => v.d);
-  if (versions.length < 2) return el;
   const label = (d) => `${d.name || ''}|${d.text || ''}`;
-  // How long the element carried each label over the whole recording.
-  const held = new Map();
-  let current = -1;
-  for (let k = 0; k < versions.length; k++) {
-    const until = k + 1 < versions.length ? versions[k + 1].t : Math.max(world.t1, versions[k].t);
-    const key = label(versions[k].d);
-    const prev = held.get(key) || { ms: 0, d: versions[k].d };
-    held.set(key, { ms: prev.ms + (until - versions[k].t), d: prev.d });
-    if (versions[k].t <= a.t) current = k;
-  }
-  if (current === -1) return el;
+  const at = (t) => { let i = -1; for (let k = 0; k < versions.length; k++) { if (versions[k].t <= t) i = k; else break; } return i; };
+  const before = at(earlier.t - 1);          // how it was labelled before the earlier action
+  const current = at(a.t);
+  if (before === -1 || current === -1 || current === before) return el;
+  const was = versions[before].d;
   const now = versions[current].d;
-  const shownFor = (current + 1 < versions.length ? versions[current + 1].t : world.t1) - versions[current].t;
-  let usual = null;
-  for (const [key, v] of held) if (!usual || v.ms > usual.ms) usual = { key, ...v };
-  // Only a short-lived label is replaced, and only by the one the element normally carries;
-  // a toggle that really changed ("Follow" -> "Following") keeps the label it had when clicked.
-  if (usual && usual.key !== label(now) && shownFor < 2500 && usual.ms > shownFor * 2) return { ...el, name: usual.d.name, text: usual.d.text };
-  return el;
+  if (label(now) === label(was)) return el;
+  // The label changed after the earlier action. It is a flash if it goes back by itself shortly after.
+  const next = versions[current + 1];
+  const flash = next && next.t - versions[current].t < 2500 && label(next.d) === label(was);
+  return flash ? { ...el, name: was.name, text: was.text } : el;
 }
 
 /**

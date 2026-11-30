@@ -39,7 +39,19 @@ function close(server) {
     if (!server || !server.listening) return resolve();
     server.close(() => resolve());
     if (server.closeAllConnections) server.closeAllConnections();
+    // Upgraded connections (WebSocket tunnels) are no longer the http server's; end them too.
+    for (const socket of server.expectTunnels || []) socket.destroy();
   });
+}
+
+/** Remember sockets that were upgraded, so shutdown can close them. */
+function trackTunnels(server) {
+  server.expectTunnels = new Set();
+  server.prependListener('upgrade', (req, socket) => {
+    server.expectTunnels.add(socket);
+    socket.once('close', () => server.expectTunnels.delete(socket));
+  });
+  return server;
 }
 
 export function createExpect(config, { log = () => {} } = {}) {
@@ -79,7 +91,7 @@ export function createExpect(config, { log = () => {} } = {}) {
   const ctx = { hub, config, state, settings };
 
   // The same proxy answers on app.localhost:<studio port>, so one published port is enough.
-  const vhost = createProxyHandlers({ hub, settings, getTarget: () => state.target });
+  const vhost = createProxyHandlers({ hub, settings, config, getTarget: () => state.target });
 
   const main = http.createServer(guard(async (req, res) => {
     if (isProxyHost(req)) { await vhost.onRequest(req, res); return; }
@@ -103,11 +115,12 @@ export function createExpect(config, { log = () => {} } = {}) {
     sendJSON(res, 404, { error: 'Not found' });
   }));
 
+  trackTunnels(main);
   main.on('upgrade', (req, socket, head) => {
     if (isProxyHost(req)) vhost.onUpgrade(req, socket, head); else socket.destroy();
   });
 
-  const proxy = config.proxyPort || config.proxyPort === 0 && config.enableProxy ? createProxy({ hub, settings, getTarget: () => state.target }) : null;
+  const proxy = config.proxyPort || config.proxyPort === 0 && config.enableProxy ? trackTunnels(createProxy({ hub, settings, config, getTarget: () => state.target })) : null;
   let shopServer = null;
 
   return {

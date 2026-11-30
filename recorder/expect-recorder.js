@@ -1100,7 +1100,8 @@
     if (hud || !document.documentElement) return;
     hudHost = document.createElement('expect-hud');
     hudHost.setAttribute('aria-hidden', 'false');
-    var root = hudHost.attachShadow({ mode: 'closed' });
+    // Open, so accessibility tools and end-to-end tests can reach the capture field.
+    var root = hudHost.attachShadow({ mode: 'open' });
     root.innerHTML = '<style>' + HUD_CSS + '</style>' +
       '<div class="hud" hidden data-state="rec">' +
         '<div class="panel verdict" hidden><div class="mark"></div><div class="body"><div class="said"></div><div class="seen"></div><div class="more"></div></div></div>' +
@@ -1140,9 +1141,9 @@
       if (armed.dictated && S.config.autoCommit !== false) armed.commitTimer = nativeSetTimeout(safe(commitCapture), 750);
     }));
     hud.mic.addEventListener('click', safe(function () {
-      if (listening) return stopListening();
+      if (listening || capture) return stopVoice();
       if (armed) return disarm(true);
-      if (SR && S.config.voice !== 'wispr') startListening('button'); else arm('button');
+      if (canTalk()) startVoice('button'); else arm('button');
     }));
     hud.verdict.addEventListener('click', function () { hud.verdict.hidden = true; });
     setHint();
@@ -1151,7 +1152,7 @@
   function setHint() {
     if (!hud) return;
     var mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-    hud.hint.innerHTML = SR
+    hud.hint.innerHTML = canTalk()
       ? 'Tap <b>Ctrl</b> then dictate with Wispr Flow · or hold <b>' + (mac ? 'Option' : 'Alt') + '</b> to talk'
       : 'Tap <b>Ctrl</b>, then dictate with Wispr Flow or type';
     hud.tip.textContent = mac ? 'Hold Fn and speak (Wispr Flow)' : 'Hold Ctrl+Win and speak (Wispr Flow)';
@@ -1186,7 +1187,7 @@
     if (!S.recording) return;
     buildHud();
     if (armed) { hud.input.focus({ preventScroll: true }); return; }
-    if (listening) stopListening(true);
+    stopVoice(true);
     var prev = deepActive();
     armed = { t0: now(), prevFocus: prev && prev !== document.body ? prev : null, source: source, dictated: false, timer: null, commitTimer: null, pointer: pointerDesc() };
     hud.capture.hidden = false;
@@ -1284,6 +1285,132 @@
     try { recognition.stop(); } catch (e) { /* ignore */ }
   }
 
+  // --- Wispr Flow API (only when the server has WISPR_API_KEY) ---------------------------
+  // Push-to-talk audio is recorded here, sent to the EXPECT server, and transcribed by the
+  // Wispr Flow API with this app's vocabulary and the text on screen as context.
+  var capture = null;          // { t0, rec, stream, parts, pointer, cancelled, stopRequested }
+  function hasMic() {
+    return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder && (window.AudioContext || window.webkitAudioContext));
+  }
+  function useWisprApi() { return S.config.wisprApi === true && S.config.voice !== 'browser' && hasMic(); }
+  /** Is there any way to talk without the Wispr Flow desktop app? */
+  function canTalk() { return useWisprApi() || (!!SR && S.config.voice !== 'wispr'); }
+  function startVoice(how) {
+    if (useWisprApi()) return startCapture(how);
+    if (SR && S.config.voice !== 'wispr') return startListening(how);
+    arm(how);
+  }
+  function stopVoice(cancel) {
+    if (capture) stopCapture(cancel);
+    if (listening) stopListening(cancel);
+  }
+
+  function startCapture(how) {
+    if (capture || !S.recording) return;
+    buildHud();
+    if (armed) disarm(false);
+    var c = capture = { t0: now(), rec: null, stream: null, parts: [], pointer: pointerDesc(), cancelled: false, stopRequested: false };
+    hud.wrap.setAttribute('data-state', 'listening');
+    hud.heard.hidden = false;
+    hud.heard.innerHTML = '<span class="interim">Listening…</span>';
+    navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } }).then(function (stream) {
+      if (capture !== c) { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
+      // MediaRecorder rather than a live audio graph: it records without needing the page to
+      // have had a click first (browsers start an AudioContext suspended until then).
+      var rec = new MediaRecorder(stream);
+      c.stream = stream;
+      c.rec = rec;
+      rec.ondataavailable = function (e) { if (e.data && e.data.size) c.parts.push(e.data); };
+      rec.onstop = safe(function () { finishCapture(c); });
+      rec.start();
+      if (c.stopRequested) rec.stop();
+    }, function () {
+      if (capture !== c) return;
+      capture = null;
+      hud.wrap.setAttribute('data-state', 'rec');
+      hud.heard.textContent = 'The microphone is blocked here. Dictate with the Wispr Flow app or type instead.';
+      nativeSetTimeout(function () { if (!capture && !listening && hud) hud.heard.hidden = true; }, 4500);
+      arm('fallback');
+    });
+  }
+
+  function stopCapture(cancel) {
+    var c = capture;
+    if (!c) return;
+    if (cancel) c.cancelled = true;
+    // The key may be released before the microphone has opened.
+    if (!c.rec) {
+      if (cancel) { capture = null; hud.wrap.setAttribute('data-state', 'rec'); hud.heard.hidden = true; } else c.stopRequested = true;
+      return;
+    }
+    try { if (c.rec.state !== 'inactive') c.rec.stop(); else finishCapture(c); } catch (e) { finishCapture(c); }
+  }
+
+  function finishCapture(c) {
+    if (c.done) return;
+    c.done = true;
+    if (capture === c) capture = null;
+    try { c.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
+    hud.wrap.setAttribute('data-state', 'rec');
+    if (c.cancelled || !c.parts.length) { hud.heard.hidden = true; return; }
+    hud.heard.hidden = false;
+    hud.heard.innerHTML = '<span class="interim">Transcribing with the Wispr Flow API…</span>';
+    var fail = function (message) {
+      hud.heard.hidden = true;
+      showVerdict({ status: 'unverified', said: '…', seen: message });
+    };
+    new Blob(c.parts, { type: c.rec.mimeType || 'audio/webm' }).arrayBuffer().then(function (buf) {
+      // Decode what was recorded back to samples (decoding works on a suspended context).
+      var AC = window.AudioContext || window.webkitAudioContext;
+      var ctx = new AC();
+      return new Promise(function (resolve, reject) { ctx.decodeAudioData(buf, resolve, reject); })
+        .then(function (audio) { try { ctx.close(); } catch (e) { /* ignore */ } return audio; }, function (err) { try { ctx.close(); } catch (e) { /* ignore */ } throw err; });
+    }).then(function (audio) {
+      var wav = encodeWav([audio.getChannelData(0)], audio.sampleRate);
+      if (!wav) { hud.heard.hidden = true; return null; }
+      var text = '';
+      try { text = squash(document.body.innerText || '').slice(0, 3000); } catch (e) { text = ''; }
+      return postJSON('transcribe', { session: S.session, audio: wav, language: S.config.lang || navigator.language || 'en', contentText: text }).then(function (res) {
+        hud.heard.hidden = true;
+        if (res && res.text) return submitUtterance({ text: res.text, t0: c.t0, t1: now(), source: 'wispr-api', pointer: c.pointer });
+        fail(res && res.error ? res.error : 'Nothing was heard. Hold the key while you speak.');
+        return null;
+      });
+    }).catch(function () { fail('That recording could not be transcribed. Dictate with the Wispr Flow app or type instead.'); });
+  }
+
+  /** Float32 chunks at the device rate -> base64 of a 16 kHz mono 16-bit WAV (what the Wispr Flow API takes). */
+  function encodeWav(chunks, rate) {
+    var total = 0;
+    for (var i = 0; i < chunks.length; i++) total += chunks[i].length;
+    if (!rate || total < rate * 0.3) return null;       // under a third of a second: a slip, not speech
+    var flat = new Float32Array(total);
+    var off = 0;
+    for (i = 0; i < chunks.length; i++) { flat.set(chunks[i], off); off += chunks[i].length; }
+    var ratio = rate / 16000;
+    var n = Math.floor(total / ratio);
+    var buf = new ArrayBuffer(44 + n * 2);
+    var dv = new DataView(buf);
+    var str = function (at, s) { for (var k = 0; k < s.length; k++) dv.setUint8(at + k, s.charCodeAt(k)); };
+    str(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    str(36, 'data'); dv.setUint32(40, n * 2, true);
+    for (i = 0; i < n; i++) {
+      // Average the source samples that fall into this output sample (a simple low-pass).
+      var a = Math.floor(i * ratio);
+      var b = Math.min(total, Math.max(a + 1, Math.floor((i + 1) * ratio)));
+      var sum = 0;
+      for (var j = a; j < b; j++) sum += flat[j];
+      var v = Math.max(-1, Math.min(1, sum / (b - a)));
+      dv.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+    }
+    var bytes = new Uint8Array(buf);
+    var bin = '';
+    for (i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
   // --- Hotkeys -------------------------------------------------------------
   //   Ctrl (tap)          arm the capture field, then dictate with Wispr Flow or type
   //   Alt / Option (hold) push-to-talk with the browser microphone
@@ -1308,9 +1435,9 @@
     if (key === 'Alt') {
       if (e.repeat) return;
       if (e.ctrlKey) { hk.ctrlClean = false; arm('chord'); return; }
-      if (!SR || S.config.voice === 'wispr') return;
+      if (!canTalk()) return;
       hk.altAt = now();
-      hk.altTimer = nativeSetTimeout(safe(function () { hk.altTimer = null; hk.altActive = true; startListening('hold'); }), 180);
+      hk.altTimer = nativeSetTimeout(safe(function () { hk.altTimer = null; hk.altActive = true; startVoice('hold'); }), 180);
       return;
     }
     // Any other key means the modifier was part of a shortcut, not a tap.
@@ -1319,7 +1446,7 @@
   }
   function cancelAlt() {
     if (hk.altTimer) { nativeClearTimeout(hk.altTimer); hk.altTimer = null; }
-    if (hk.altActive) { hk.altActive = false; stopListening(true); }
+    if (hk.altActive) { hk.altActive = false; stopVoice(true); }
   }
   function hotkeyUp(e) {
     if (S.config.hotkeys === false) return;
@@ -1330,7 +1457,7 @@
     }
     if (e.key === 'Alt') {
       if (hk.altTimer) { nativeClearTimeout(hk.altTimer); hk.altTimer = null; }
-      if (hk.altActive) { hk.altActive = false; e.preventDefault(); stopListening(); }
+      if (hk.altActive) { hk.altActive = false; e.preventDefault(); stopVoice(); }
     }
   }
   window.addEventListener('mousedown', safe(function (e) { hk.ctrlClean = false; if (!inHud(e)) cancelAlt(); }), true);
@@ -1740,7 +1867,7 @@
 
   function stopRecording() {
     finishFill();
-    if (listening) stopListening(true);
+    stopVoice(true);
     if (armed) disarm(true);
     endSettle('stop');
     snapshot('stop');

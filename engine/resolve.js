@@ -13,6 +13,7 @@ import { areSynonyms, TYPE_ROLES, KIND_ACCEPTS, ERROR_TEXT, SUCCESS_TEXT, TARGET
 import { isFormControl, isInteractive, isCheckable, isGeneratedId, shownText } from './describe.js';
 
 const ACCEPT = 0.5;       // minimum score to accept a match
+const NAME_FLOOR = 0.52;  // how well the *name* must match on its own, before any bonus
 const TIE = 0.06;         // scores this close are considered ambiguous
 
 const INDEX = new WeakMap();
@@ -195,7 +196,7 @@ export function scoreElement(target, d, scene, want) {
       if (split > base) base = split;
     }
   }
-  if (base <= 0) return { score: 0, heard };
+  if (base <= 0) return { score: 0, base: 0, heard };
 
   let score = base + typeBonus(target, d) + wantBonus(want, d);
   if (!d.vis) score -= 0.2;
@@ -203,7 +204,7 @@ export function scoreElement(target, d, scene, want) {
   if (scene.pointer && related(scene, scene.pointer, d)) score += 0.06;
   if (scene.last && scene.last.eid === d.eid) score += 0.03;
   if (d.inVp) score += 0.02;
-  return { score, heard };
+  return { score, base, heard };
 }
 
 function byPosition(a, b) {
@@ -244,13 +245,16 @@ export function resolve(target, scene, { want } = {}) {
 
   const scored = [];
   const heardAll = new Map();
+  const close = [];
   for (const d of scene.elements) {
-    const { score, heard } = scoreElement(target, d, scene, want);
-    if (score > 0.2) scored.push({ d, score, heard });
+    const { score, base, heard } = scoreElement(target, d, scene, want);
+    if (score <= 0.2) continue;
+    if (base >= NAME_FLOOR) scored.push({ d, score, heard }); else close.push({ d, score });
   }
   scored.sort((a, b) => b.score - a.score || byPosition(a.d, b.d));
   if (!scored.length || scored[0].score < ACCEPT) {
-    return { ...empty, near: scored.slice(0, 3).map((s) => s.d) };
+    const near = [...scored, ...close].sort((a, b) => b.score - a.score).slice(0, 3).map((s) => s.d);
+    return { ...empty, near };
   }
 
   // Ordinals pick among the group of similar matches, in reading order.
@@ -324,7 +328,7 @@ export function kindStrength(d, kind, { recent = false } = {}) {
  * Elements of a kind among `entries` (from World.window), best first.
  * Each entry: { desc, appearedAt, visibleAtEnd, startVis }.
  */
-export function findKind(target, entries, scene) {
+export function findKind(target, entries, scene, textTest) {
   const out = [];
   const rest = target.kindRest ? tokenize(target.kindRest).filter((t) => !TARGET_STOPWORDS.has(t)) : [];
   const scope = target.scopeTokens || [];
@@ -334,7 +338,15 @@ export function findKind(target, entries, scene) {
     const recent = e.appearedAt !== null || e.touched;
     const strength = kindStrength(d, target.kindOf, { recent });
     if (!strength) continue;
+    if (textTest && !textTest(d)) continue;
     let score = strength + (e.appearedAt !== null ? 0.3 : 0) + (e.visibleAtEnd ? 0.05 : 0);
+    // The message is the element that carries the words - not the close button inside it,
+    // the icon beside it, or the field it is about.
+    const hasText = Boolean(shownText(d)) && !isFormControl(d);
+    const messagey = /^(?:alert|status|alertdialog|dialog|tooltip)$/.test(d.role || '') || (d.kinds || []).some((k) => k === 'toast' || k === 'dialog' || k === 'tooltip');
+    if (hasText) score += 0.1; else score -= 0.4;
+    if (messagey) score += 0.15;
+    if (isInteractive(d)) score -= 0.3;
     if (words.length) {
       const x = indexOf(d, scene.aliasOf);
       const parentIdx = scene.parentsOf(d).map((p) => indexOf(p, scene.aliasOf));
@@ -447,8 +459,8 @@ export function resolveGroup(target, scene) {
   // 1. Elements whose own names match the head noun.
   const matches = [];
   for (const d of visible) {
-    const { score } = scoreElement(headTarget, d, scene);
-    if (score >= ACCEPT && inScope(d)) matches.push({ d, score });
+    const { score, base } = scoreElement(headTarget, d, scene);
+    if (score >= ACCEPT && base >= NAME_FLOOR && inScope(d)) matches.push({ d, score });
   }
   if (matches.length) {
     const groups = groupBySignature(matches.map((m) => m.d));

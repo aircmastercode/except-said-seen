@@ -54,6 +54,6 @@ export async function rewriteExpectation(config, text, { vocabulary = [] } = {})
   if (typeof out !== 'string' || /^\s*NONE\s*$/i.test(out)) return null;
   const lines = out.split('\n').map((l) => l.replace(/^[-*\d.\s]+/, '').trim()).filter(Boolean).slice(0, 4);
   // Keep only lines the deterministic parser can actually read.
-  const good = lines.filter((l) => parseUtterance(l).expectations.some((e) => e.kind !== 'note'));
+  const good = lines.filter((l) => /\bshould\b/i.test(l) && parseUtterance(l).expectations.some((e) => e.kind !== 'note'));
   return good.length ? good.join('. ') : null;
 }

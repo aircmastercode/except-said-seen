@@ -172,7 +172,19 @@ function notFound(e, S, r) {
     seen = `Nothing on the page matched ${targetWords(e.target)}.${near.length ? ` Closest: ${joinList(near, 'or')}.` : ''}`;
   }
   const src = sourceHint(e.target, S);
-  return verdict('unverified', e.understood || describeExpectation(e), seen, {
+  const expected = e.understood || describeExpectation(e);
+  if (!deictic && r.via !== 'ordinal-out-of-range' && e.target && e.target.tokens && e.target.tokens.length) {
+    // Not finding it is only 'could not verify' when EXPECT has no idea what was meant. If the element
+    // was on screen earlier, or the source defines it, then its absence is what was seen.
+    const known = S.world.everVisible((d) => resolve(e.target, makeScene([d], { aliasOf: S.frame.aliasOf }), {}).el);
+    if (known && known.d) {
+      return verdict('mismatch', expected, `${capitalize(labelOf(known.d))} is not on the page`, { assertion: { type: 'visible', el: known.d }, source: src || undefined });
+    }
+    if (src) {
+      return verdict('mismatch', expected, `Nothing matching ${targetWords(e.target)} is on the page. The source defines it (${src.what} at ${src.where}), but it was not rendered.`, { source: src });
+    }
+  }
+  return verdict('unverified', expected, seen, {
     reason: 'target-not-found', suggestions: near, source: src || undefined
   });
 }
@@ -294,14 +306,32 @@ function evalTextOn(e, S, r, d) {
   return out;
 }
 
+/** "the toast should say ...": a target named only by what kind of thing it is. */
+function resolveKind(target, S) {
+  const entries = [...S.win.values()].filter((w) => w.visibleAtEnd || w.appearedAt !== null);
+  const found = findKind(target, entries, S.sceneAll);
+  const hit = found.find((f) => f.visibleAtEnd) || found[0];
+  return hit ? { el: hit.desc, score: 1, ambiguous: [], near: [], heard: new Map(), via: 'kind', transient: !hit.visibleAtEnd } : null;
+}
+
 function evalText(e, S) {
   const want = e.valueType === 'number' ? 'number' : undefined;
-  const r = resolveTarget(e.target, S, want);
-  if (!r.el) {
-    // "name and email should be empty" style subjects are handled by the caller; here try the parts.
-    return splitParts(e, S, evalText) || notFound(e, S, r);
+  if (e.target && e.target.kindOf && !(e.target.tokens && e.target.tokens.length) && !e.target.deictic) {
+    const k = resolveKind(e.target, S);
+    const noun = KIND_NOUN[e.target.kindOf] || `a ${e.target.kindOf}`;
+    if (!k) {
+      const what = e.valueType === 'number' ? numberPhrase(e) : `${STR_OP[e.op] || 'says'} "${truncate(e.value, 80)}"`;
+      return verdict('mismatch', `${capitalize(noun)} ${what}`, `No ${noun.replace(/^an? /, '')} is shown${describeNew(S)}`, {
+        assertion: e.valueType === 'string' ? { type: 'textShown', text: String(e.value) } : undefined
+      });
+    }
+    return withNotes(evalTextOn(e, S, k, k.el), k, k.transient ? ['it was gone again by the time you finished speaking'] : []);
   }
-  if (r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalTextOn(e, S, r, d));
+  const split = splitParts(e, S, evalText, want);
+  if (split) return split;
+  const r = resolveTarget(e.target, S, want);
+  if (!r.el) return notFound(e, S, r);
+  if (e.target.quant === 'all' && r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalTextOn(e, S, r, d));
   return withNotes(evalTextOn(e, S, r, r.el), r);
 }
 
@@ -365,9 +395,11 @@ function evalStateOn(e, S, d) {
 }
 
 function evalState(e, S) {
+  const split = splitParts(e, S, evalState, WANT_FOR_STATE[e.op]);
+  if (split) return split;
   const r = resolveTarget(e.target, S, WANT_FOR_STATE[e.op]);
-  if (!r.el) return splitParts(e, S, evalState) || notFound(e, S, r);
-  if (r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalStateOn(e, S, d));
+  if (!r.el) return notFound(e, S, r);
+  if (e.target.quant === 'all' && r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalStateOn(e, S, d));
   return withNotes(evalStateOn(e, S, r.el), r);
 }
 
@@ -384,13 +416,14 @@ function evalAll(e, S, r, judge) {
 }
 
 /** "name and email should be empty": when the phrase is not one element, try each part. */
-function splitParts(e, S, evaluator) {
+function splitParts(e, S, evaluator, want) {
   const parts = e.target && e.target.parts;
   if (!parts || parts.length < 2 || e._split) return null;
-  const subs = parts.map((p) => {
-    const t = { ...e.target, phrase: p, parts: undefined, tokens: tokenize(p), allTokens: tokenize(p) };
-    return evaluator({ ...e, target: t, _split: true, understood: undefined }, S);
-  });
+  const targets = parts.map((p) => ({ ...e.target, phrase: p, parts: undefined, tokens: tokenize(p), allTokens: tokenize(p) }));
+  // It is a list only if each part is a different element. "Terms and conditions" is one checkbox.
+  const found = targets.map((t) => resolveTarget(t, S, want).el);
+  if (!found.every(Boolean) || new Set(found.map((d) => d.eid)).size !== found.length) return null;
+  const subs = targets.map((t) => evaluator({ ...e, target: t, _split: true, understood: undefined }, S));
   if (subs.some((v) => v.status === 'unverified')) return null;
   const bad = subs.filter((v) => v.status === 'mismatch');
   return verdict(bad.length ? 'mismatch' : 'match', subs.map((v) => v.expected).join('; '), (bad.length ? bad : subs).map((v) => v.seen).join('; '), {
@@ -476,8 +509,8 @@ function evalExistsKind(e, S) {
   const noun = KIND_NOUN[t.kindOf] || `a ${t.kindOf}`;
   const about = t.scope ? ` for "${t.scope}"` : (t.kindRest ? ` about "${t.kindRest}"` : '');
   const entries = [...S.win.values()].filter((w) => w.visibleAtEnd || w.appearedAt !== null);
-  let found = findKind(t, entries, S.sceneAll);
-  if (e.text) found = found.filter((f) => compareString(shownText(f.desc), 'contains', e.text, e.quoted).ok);
+  // With words given ("an error saying ..."), only candidates that carry those words count.
+  const found = findKind(t, entries, S.sceneAll, e.text ? (d) => compareString(shownText(d), 'contains', e.text, e.quoted).ok : undefined);
   const saying = e.text ? ` saying "${truncate(e.text, 60)}"` : '';
   const hit = found[0];
   const kindAssert = { type: 'kind', kindOf: t.kindOf, text: e.text, el: hit ? hit.desc : undefined };

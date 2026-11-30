@@ -3,6 +3,7 @@ node_modules/
 .env.local
 data/
 test-results/
+.expect-exported/
 playwright-report/
 blob-report/
 coverage/

@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { analyze, toMarkdown, toPlaywright } from '../engine/index.js';
 
 const MAX_EVENTS = 80000;
+const STOP_GRACE_MS = 4000;
 const rid = (bytes = 4) => crypto.randomBytes(bytes).toString('hex');
 
 export class Hub {
@@ -58,7 +59,7 @@ export class Hub {
     if (!dir || this.persistBroken) return;
     try {
       fs.mkdirSync(dir, { recursive: true });
-      const { rev, skew, _cache, ...data } = s;
+      const { rev, skew, _cache, stoppedWall, ...data } = s;
       const file = path.join(dir, `${s.id}.json`);
       const tmp = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(data));
@@ -113,7 +114,10 @@ export class Hub {
 
   addEvents(id, batch) {
     const s = this.get(id);
-    if (!s || s.stoppedAt) return false;
+    if (!s) return false;
+    // A page that was not told about the stop directly (opened in its own tab, or using the
+    // snippet) notices within a couple of seconds and sends what it still holds. Take it.
+    if (s.stoppedAt && !(s.stoppedWall && Date.now() - s.stoppedWall < STOP_GRACE_MS)) return false;
     const events = Array.isArray(batch.events) ? batch.events : [];
     if (typeof batch.sentAt === 'number') s.skew = Date.now() - batch.sentAt;
     const room = MAX_EVENTS - s.events.length;
@@ -171,6 +175,7 @@ export class Hub {
     const s = this.get(id);
     if (!s) return null;
     if (!s.stoppedAt) {
+      s.stoppedWall = Date.now();
       s.stoppedAt = Math.max(t || Date.now() - s.skew, s.lastEventAt || 0, ...s.utterances.map((u) => u.t1));
       const a = this.analysis(id);
       if (/^Repro \d+$/.test(s.name) && a.summary.checks) s.name = a.title;

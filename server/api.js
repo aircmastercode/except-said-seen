@@ -5,7 +5,6 @@ import { CORS, send, sendJSON, sendText, readJSON, openSSE } from './http.js';
 import { scanSource } from './xray/index.js';
 import { DEMO_SCRIPT } from './demo-script.js';
 import { parseUtterance } from '../engine/index.js';
-import { transcribe } from './integrations/wispr-api.js';
 import { llmStatus } from './integrations/llm.js';
 
 const LOOPBACK = /^(?:localhost|127\.\d+\.\d+\.\d+|\[?::1\]?|0\.0\.0\.0)$/i;
@@ -48,7 +47,7 @@ function statusOf(ctx) {
       browserMic: { status: 'ready', needsKey: false, note: 'Built into Chrome, Edge and Safari on localhost or HTTPS.' },
       typed: { status: 'ready', needsKey: false },
       wisprApi: config.wisprApiKey
-        ? { status: 'ready', needsKey: true, note: 'Server-side transcription with app-aware context.' }
+        ? { status: 'ready', needsKey: true, note: 'Hold Option (Alt) in the app under test and talk: the audio is transcribed by the Wispr Flow API with this app\'s vocabulary as context.' }
         : { status: 'key not set', needsKey: true, env: 'WISPR_API_KEY', note: 'Optional. Set WISPR_API_KEY to transcribe through the Wispr Flow API with your app\'s vocabulary as context.' }
     },
     llm: llmStatus(config),
@@ -194,19 +193,6 @@ export async function handleApi(req, res, ctx) {
     const body = await readJSON(req, 64 * 1024);
     const parsed = parseUtterance(String(body.text || '').slice(0, 600));
     sendJSON(res, 200, { lang: parsed.lang, normalized: parsed.normalized, expectations: parsed.expectations.map((e) => ({ kind: e.kind, understood: e.understood, why: e.why })) });
-    return true;
-  }
-
-  if (p === '/api/voice/transcribe' && m === 'POST') {
-    if (!config.wisprApiKey) {
-      sendJSON(res, 501, { error: 'WISPR_API_KEY is not set', code: 'key-not-set', hint: 'Dictate with the Wispr Flow app, use the browser microphone, or type instead.' });
-      return true;
-    }
-    const body = await readJSON(req, 30 * 1024 * 1024);
-    const s = hub.active;
-    const map = s && (s.target && s.target.mode === 'demo' ? state.maps.demo : state.maps.user);
-    const out = await transcribe(config, { audio: body.audio, language: body.language, dictionary: map ? map.vocabulary(80) : [], contentText: typeof body.contentText === 'string' ? body.contentText.slice(0, 4000) : undefined });
-    sendJSON(res, 200, out);
     return true;
   }
 
