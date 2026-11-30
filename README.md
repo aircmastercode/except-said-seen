@@ -2,7 +2,7 @@
 
 **Speak what you expect while you reproduce a bug. EXPECT lines up what you said with what the app actually did, and hands you the bug report and the failing test.**
 
-Built for Track 1 (Voice-First Tools) of the Scaler × Wispr hackathon.
+Hackathon submission for Track 1, Voice-first tools.
 
 ![The report: what was said, what the app did, and the code suspected of causing it](docs/img/report.png)
 
@@ -49,7 +49,7 @@ From the report you can copy a GitHub issue, download a Playwright test in which
 
 ## Why
 
-A bug report usually loses the one thing the developer needs: what the reporter expected at the moment it went wrong. Writing it down means stopping the reproduction, and by then the moment has passed.
+The parts of a bug report that developers find most useful (exact steps, the error behind it, a test case) are the parts reporters find hardest to give ([Bettenburg et al., 2008](https://thomas-zimmermann.com/publications/files/bettenburg-fse-2008.pdf)). A test needs an expected result, and the reporter knows that only at the moment it goes wrong. Writing it down means stopping the reproduction, and by then the moment has passed.
 
 While you reproduce a bug your hands and eyes are busy. Your voice is not. What you would mutter anyway ("that should say two") is exactly the missing half of the report. EXPECT records the other half (every action, what was on screen and when, each request, each console error) and compares the two.
 
@@ -174,7 +174,7 @@ A key left at its placeholder value counts as not set. The start screen shows th
 
 ```bash
 npm install          # development only: Playwright
-npm test             # 89 unit tests, about 6 seconds
+npm test             # 90 unit tests, about 6 seconds
 npm run test:e2e     # 16 browser tests in your installed Chrome, about 3 minutes
 ```
 
