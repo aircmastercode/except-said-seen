@@ -62,7 +62,10 @@ export function labelOf(d, { ctx = false } = {}) {
   const noun = roleNoun(d);
   let label = `"${name}"`;
   if (noun && !new RegExp(`\\b${noun}\\b`, 'i').test(name)) label += ` ${noun}`;
-  if (ctx && d.ctx && !name.toLowerCase().includes(d.ctx.toLowerCase())) label += ` in "${truncate(d.ctx, 40)}"`;
+  // Where it is, when that helps tell it apart ("Add to cart" in "Masala Chai"). Page furniture does not.
+  if (ctx && d.ctx && !/^(?:header|footer|navigation|sidebar|main)$/i.test(d.ctx) && !name.toLowerCase().includes(d.ctx.toLowerCase())) {
+    label += ` in "${truncate(d.ctx.split(' › ').pop(), 40)}"`;
+  }
   return label;
 }
 

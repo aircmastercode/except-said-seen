@@ -378,7 +378,8 @@ export function toPlaywright(analysis, opts = {}) {
   out.push(`test(${q(analysis.title)}, async ({ page }) => {`);
   if (need.console) {
     out.push('  const consoleErrors: string[] = [];');
-    out.push("  page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text()); });");
+    out.push("  // The browser's own \"Failed to load resource\" lines are network noise, not errors the app logged.");
+    out.push("  page.on('console', (m) => { if (m.type() === 'error' && !/^Failed to load resource/.test(m.text())) consoleErrors.push(m.text()); });");
     out.push("  page.on('pageerror', (e) => consoleErrors.push(e.message));");
   }
   if (need.network) {

@@ -1,0 +1,16 @@
+.git
+.github
+.devtools
+node_modules
+data
+tests
+docs
+test-results
+playwright-report
+*.md
+.env
+.env.*
+!.env.example
+Dockerfile
+docker-compose*.yml
+.DS_Store

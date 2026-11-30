@@ -1,0 +1,132 @@
+// Wires the servers together.
+//
+//   :PORT        the studio, its API, the recorder endpoints, and the demo shop under /shop/
+//   :PROXY_PORT  any other app, proxied with the recorder injected
+//   :SHOP_PORT   the demo shop on its own, as a separate app would run
+//
+// Only the first is needed to see EXPECT work end to end.
+
+import http from 'node:http';
+import path from 'node:path';
+import { ROOT } from './config.js';
+import { Hub } from './hub.js';
+import { guard, sendJSON, sendText, serveStatic } from './http.js';
+import { handleExpect } from './expect-api.js';
+import { handleApi } from './api.js';
+import { createProxy, createProxyHandlers, isProxyHost } from './proxy.js';
+import { injectRecorder } from './inject.js';
+import { scanLocal } from './xray/index.js';
+import { rewriteExpectation } from './integrations/llm.js';
+import { parseUtterance } from '../engine/index.js';
+import { createShop, startShop } from '../demo-shop/server.js';
+
+const STUDIO = path.join(ROOT, 'studio');
+const ENGINE = path.join(ROOT, 'engine');
+
+function listen(server, port, host) {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => {
+      if (err.code === 'EADDRINUSE') reject(Object.assign(new Error(`Port ${port} is already in use. Stop whatever is using it, or set another port.`), { code: err.code }));
+      else reject(err);
+    };
+    server.once('error', onError);
+    server.listen(port, host, () => { server.off('error', onError); resolve(server.address().port); });
+  });
+}
+
+function close(server) {
+  return new Promise((resolve) => {
+    if (!server || !server.listening) return resolve();
+    server.close(() => resolve());
+    if (server.closeAllConnections) server.closeAllConnections();
+  });
+}
+
+export function createExpect(config, { log = () => {} } = {}) {
+  const settings = { recorder: { hotkeys: true, wakeWord: true, autoCommit: true, cursor: true, voice: 'auto', lang: '' } };
+  const state = { target: config.target, targetLabel: config.target, maps: { demo: null, user: null } };
+
+  // The demo shop's source is in the image, so its X-ray is ready before the first recording.
+  try {
+    state.maps.demo = scanLocal(config.xrayDir, { ignore: ['fixed'], name: 'Tapri demo shop' });
+  } catch (err) {
+    log(`x-ray of ${config.xrayDir} skipped: ${err.message}`);
+  }
+
+  const hub = new Hub({
+    dataDir: config.dataDir,
+    getAppMap: (s) => (s.target && s.target.mode === 'demo' ? state.maps.demo : state.maps.user),
+    log
+  });
+
+  // Optional LLM assist: only for sentences the parser could not read, and only as a rewrite.
+  if (config.llmApiKey) {
+    const add = hub.addUtterance.bind(hub);
+    hub.addUtterance = (id, u) => {
+      const utter = add(id, u);
+      if (utter && !parseUtterance(utter.text).expectations.some((e) => e.kind !== 'note')) {
+        const s = hub.get(id);
+        const map = hub.getAppMap(s);
+        rewriteExpectation(config, utter.text, { vocabulary: map ? map.vocabulary(60) : [] })
+          .then((text) => { if (text) { const edited = hub.editUtterance(id, utter.id, text); if (edited) edited.rewritten = true; } })
+          .catch(() => {});
+      }
+      return utter;
+    };
+  }
+
+  const shop = createShop({ basePath: '/shop', build: config.shopBuild });
+  const ctx = { hub, config, state, settings };
+
+  // The same proxy answers on app.localhost:<studio port>, so one published port is enough.
+  const vhost = createProxyHandlers({ hub, settings, getTarget: () => state.target });
+
+  const main = http.createServer(guard(async (req, res) => {
+    if (isProxyHost(req)) { await vhost.onRequest(req, res); return; }
+    const url = new URL(req.url, 'http://expect.local');
+    const p = url.pathname;
+    if (p === '/healthz') { sendText(res, 200, 'ok'); return; }
+    if (await handleExpect(req, res, ctx)) return;
+    if (await handleApi(req, res, ctx)) return;
+
+    if (p === '/shop') { res.writeHead(302, { location: '/shop/' + url.search }); res.end(); return; }
+    if (p.startsWith('/shop/')) {
+      if (await shop(req, res, { transformHtml: (html) => injectRecorder(html) })) return;
+    }
+
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      if (p === '/' || p === '/index.html') { if (serveStatic(req, res, STUDIO, 'index.html')) return; }
+      if (p.startsWith('/engine/')) { if (serveStatic(req, res, ENGINE, p.slice('/engine/'.length))) return; }
+      if (p === '/favicon.ico') { if (serveStatic(req, res, STUDIO, 'favicon.svg', { 'content-type': 'image/svg+xml' })) return; }
+      if (serveStatic(req, res, STUDIO, p)) return;
+    }
+    sendJSON(res, 404, { error: 'Not found' });
+  }));
+
+  main.on('upgrade', (req, socket, head) => {
+    if (isProxyHost(req)) vhost.onUpgrade(req, socket, head); else socket.destroy();
+  });
+
+  const proxy = config.proxyPort || config.proxyPort === 0 && config.enableProxy ? createProxy({ hub, settings, getTarget: () => state.target }) : null;
+  let shopServer = null;
+
+  return {
+    hub, state, settings, config, main, proxy,
+    async start() {
+      config.port = await listen(main, config.port, config.host);
+      if (proxy) config.proxyPort = await listen(proxy, config.proxyPort, config.host);
+      if (config.shopPort || config.enableShop) {
+        shopServer = await startShop({ port: config.shopPort, host: config.host, build: config.shopBuild });
+        const actual = shopServer.address().port;
+        // The default proxy target follows the shop to whichever port it actually got.
+        if (!config.targetExplicit) { state.target = `http://127.0.0.1:${actual}`; state.targetLabel = `http://localhost:${actual}`; }
+        config.shopPort = actual;
+      }
+      return this;
+    },
+    async stop() {
+      hub.close();
+      await Promise.all([close(main), close(proxy), close(shopServer)]);
+    }
+  };
+}

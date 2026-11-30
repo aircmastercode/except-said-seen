@@ -1,0 +1,27 @@
+# Start EXPECT:   docker compose up --build
+# Then open:      http://localhost:3000
+#
+# Nothing else is needed: no keys, no .env file, no other services.
+
+services:
+  expect:
+    build: .
+    image: expect-said-seen:latest
+    ports:
+      - "3000:3000"
+    environment:
+      # Every variable is optional. Unset means the matching feature shows "key not set".
+      WISPR_API_KEY: ${WISPR_API_KEY:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      EXPECT_TARGET: ${EXPECT_TARGET:-}
+    volumes:
+      - expect-data:/data
+    extra_hosts:
+      # Lets the proxy reach an app running on your machine (Linux needs this line; macOS and Windows have it built in).
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+volumes:
+  expect-data:

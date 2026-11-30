@@ -74,22 +74,22 @@ function frameFor(u, e, world, o) {
       if (o.stopped) {
         return { unverified: true, reason: 'no-following-action', why: 'You said this would happen after your next action, but the recording ended before one.' };
       }
-      return { pending: true, why: 'Waiting for your next action…' };
+      return { pending: true, timed: false, why: 'Waiting for your next action…' };
     }
     const settle = world.settleOf(next);
-    if (!settle.known && !o.stopped && o.now - next.t < SETTLE_WAIT_MS) return { pending: true, why: 'Waiting for the page to settle…' };
+    if (!settle.known && !o.stopped && o.now - next.t < SETTLE_WAIT_MS) return { pending: true, timed: true, why: 'Waiting for the page to settle…' };
     const following = world.actions[next.index + 1];
     const tEval = Math.min(settle.t + GRACE_MS, following ? following.t - 1 : Infinity);
-    if (!o.stopped && o.now < tEval) return { pending: true, why: 'Checking…' };
+    if (!o.stopped && o.now < tEval) return { pending: true, timed: true, why: 'Checking…' };
     return build(next, tEval);
   }
 
   const settle = world.settleOf(trigger);
-  if (trigger && !settle.known && !o.stopped && o.now - trigger.t < SETTLE_WAIT_MS) return { pending: true, why: 'Waiting for the page to settle…' };
+  if (trigger && !settle.known && !o.stopped && o.now - trigger.t < SETTLE_WAIT_MS) return { pending: true, timed: true, why: 'Waiting for the page to settle…' };
   const following = world.firstActionAfter(t1);
   let tEval = Math.max(t1, settle.t) + GRACE_MS;
   if (following) tEval = Math.max(t1, Math.min(tEval, following.t - 1));
-  if (!o.stopped && o.now < tEval) return { pending: true, why: 'Checking…' };
+  if (!o.stopped && o.now < tEval) return { pending: true, timed: true, why: 'Checking…' };
   return build(trigger, tEval);
 }
 
@@ -150,7 +150,7 @@ export function analyze(session, opts = {}) {
       }
       const f = frameFor(u, e, world, o);
       let verdict;
-      if (f.pending) verdict = { status: 'pending', expected: e.understood, seen: f.why };
+      if (f.pending) verdict = { status: 'pending', expected: e.understood, seen: f.why, timed: f.timed };
       else if (f.unverified) verdict = { status: 'unverified', expected: e.understood, seen: f.why, reason: f.reason };
       else verdict = evaluate(e, world, f.frame);
       const check = { id, status: verdict.status, expectation: publicExpectation(e), verdict };

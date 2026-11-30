@@ -51,6 +51,37 @@ export function triggerPhrase(a) {
 }
 
 /**
+ * The element as it is usually labelled. A button that flashes "Added" for a second after a
+ * click is still the "Add to cart" button; a step should not be named after the flash.
+ */
+function settledElement(world, a) {
+  const el = a.el;
+  if (!el || !el.eid) return el;
+  const versions = (world.hist.get(el.eid) || []).filter((v) => v.d);
+  if (versions.length < 2) return el;
+  const label = (d) => `${d.name || ''}|${d.text || ''}`;
+  // How long the element carried each label over the whole recording.
+  const held = new Map();
+  let current = -1;
+  for (let k = 0; k < versions.length; k++) {
+    const until = k + 1 < versions.length ? versions[k + 1].t : Math.max(world.t1, versions[k].t);
+    const key = label(versions[k].d);
+    const prev = held.get(key) || { ms: 0, d: versions[k].d };
+    held.set(key, { ms: prev.ms + (until - versions[k].t), d: prev.d });
+    if (versions[k].t <= a.t) current = k;
+  }
+  if (current === -1) return el;
+  const now = versions[current].d;
+  const shownFor = (current + 1 < versions.length ? versions[current + 1].t : world.t1) - versions[current].t;
+  let usual = null;
+  for (const [key, v] of held) if (!usual || v.ms > usual.ms) usual = { key, ...v };
+  // Only a short-lived label is replaced, and only by the one the element normally carries;
+  // a toggle that really changed ("Follow" -> "Following") keeps the label it had when clicked.
+  if (usual && usual.key !== label(now) && shownFor < 2500 && usual.ms > shownFor * 2) return { ...el, name: usual.d.name, text: usual.d.text };
+  return el;
+}
+
+/**
  * @param {import('./world.js').World} world
  * @returns {{ n, t, type, text, actionId?, action?, url? }[]}
  */
@@ -59,7 +90,9 @@ export function buildSteps(world) {
   const first = world.pages[0];
   if (first) items.push({ t: first.t, type: 'open', text: `Open ${first.url}`, url: first.url });
 
-  for (const a of world.actions) items.push({ t: a.t, type: a.type, text: describeAction(a), actionId: a.id, action: a });
+  for (const a of world.actions) {
+    items.push({ t: a.t, type: a.type, text: describeAction({ ...a, el: settledElement(world, a) }), actionId: a.id, action: a });
+  }
 
   // Page loads the user caused directly (typed a URL, hit reload) rather than by clicking something.
   for (const p of world.pages.slice(1)) {
