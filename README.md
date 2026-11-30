@@ -18,6 +18,8 @@ No API keys, no `.env` file and no other services are needed. The image is Node 
 
 Without Docker: `npm start` (Node 20 or newer; developed and tested on Node 24). EXPECT has no runtime dependencies.
 
+To host a copy, use a service that keeps one container running (`render.yaml` is a ready blueprint for Render). A hosted copy records its built-in shop; recording other sites is for a copy on your own machine.
+
 ## What you will see
 
 The guided demo takes about 40 seconds and needs no microphone. It reproduces a checkout bug in a small shop that ships inside EXPECT, saying five things out loud along the way:
@@ -170,7 +172,7 @@ A key left at its placeholder value counts as not set. The start screen shows th
 
 ```bash
 npm install          # development only: Playwright
-npm test             # 98 unit tests, about 6 seconds
+npm test             # 99 unit tests, about 6 seconds
 npm run test:e2e     # 19 browser tests in your installed Chrome, about 3 minutes
 ```
 

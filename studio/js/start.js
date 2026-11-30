@@ -118,7 +118,10 @@ export function mountStart(root, ctx) {
     : null;
 
   // ---- page ---------------------------------------------------------------------
-  const proxyNote = `Your app is served through EXPECT at app.localhost:${location.port || '80'} with the recorder added. Nothing in your app changes.`;
+  const hosted = Boolean(status.host && status.host.hosted);
+  const proxyNote = hosted
+    ? 'This hosted copy records its built-in shop. To record your own app, run EXPECT on your machine (docker compose up --build): it then serves your app through itself with the recorder added.'
+    : `Your app is served through EXPECT at app.localhost:${location.port || '80'} with the recorder added. Nothing in your app changes.`;
 
   clear(root, h('main', { class: 'start' },
     h('header', { class: 'start-top' },
@@ -142,8 +145,8 @@ export function mountStart(root, ctx) {
       h('div', { class: 'box' },
         h('h2', {}, 'Test your own app'),
         h('p', { class: 'dim' }, proxyNote),
-        status.proxy.enabled ? urlForm : null,
-        snippetLink,
+        status.proxy.enabled && !hosted ? urlForm : null,
+        hosted ? null : snippetLink,
         h('h2', { class: 'spaced' }, 'X-ray a repository'),
         h('p', { class: 'dim' }, 'Optional. Scan the source so mismatches come with suspect code, and so mis-heard words snap to the names your app really uses.'),
         xrayForm,

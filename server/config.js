@@ -42,6 +42,10 @@ export function loadConfig(env = process.env) {
     // Serverless hosts (Vercel, Lambda) run each request in a short-lived instance with no shared
     // memory or disk. A recording spans many requests, so it cannot work there.
     serverless: Boolean(str(env.VERCEL) || str(env.AWS_LAMBDA_FUNCTION_NAME)),
+    // A copy on a public host (Render, Railway, Fly, Koyeb, or EXPECT_HOSTED=1). It records its
+    // built-in shop. Fetching other sites on a visitor's behalf is switched off there: a public
+    // server that fetches any address it is given is a way into its host's network.
+    hosted: Boolean(str(env.EXPECT_HOSTED) || str(env.RENDER) || str(env.RAILWAY_ENVIRONMENT) || str(env.FLY_APP_NAME) || str(env.KOYEB_APP_NAME) || str(env.VERCEL) || str(env.AWS_LAMBDA_FUNCTION_NAME)),
     quiet: str(env.EXPECT_QUIET) === '1'
   };
 }

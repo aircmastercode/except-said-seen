@@ -98,9 +98,21 @@ test('optional features say "key not set" instead of failing', async () => {
 test('a serverless host is recognised, so the studio can say that recording will not work there', async () => {
   assert.equal(loadConfig({}).serverless, false);
   assert.equal(loadConfig({ VERCEL: '1' }).serverless, true);
-  assert.deepEqual((await S.json('/api/status')).body.host, { serverless: false });
+  assert.deepEqual((await S.json('/api/status')).body.host, { serverless: false, hosted: false });
   const V = await boot({ VERCEL: '1' });
-  try { assert.deepEqual((await V.json('/api/status')).body.host, { serverless: true }); } finally { await V.stop(); }
+  try { assert.deepEqual((await V.json('/api/status')).body.host, { serverless: true, hosted: true }); } finally { await V.stop(); }
+});
+
+test('a hosted copy records its own shop but will not fetch other sites for a visitor', async () => {
+  const R = await boot({ RENDER: 'true' });
+  try {
+    assert.deepEqual((await R.json('/api/status')).body.host, { serverless: false, hosted: true });
+    const other = await R.json('/api/sessions', { method: 'POST', body: { mode: 'proxy', url: 'http://169.254.169.254/latest/meta-data' } });
+    assert.equal(other.status, 400);
+    assert.match(other.body.error, /switched off on this hosted copy/);
+    const demo = await R.json('/api/sessions', { method: 'POST', body: { mode: 'demo' } });
+    assert.equal(demo.status, 201);
+  } finally { await R.stop(); }
 });
 
 test('a key left at its .env.example placeholder counts as not set', () => {

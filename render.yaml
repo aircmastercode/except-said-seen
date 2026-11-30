@@ -1,0 +1,9 @@
+# One-click deploy of the Docker image to Render (a host that keeps one server running):
+#   https://render.com/deploy?repo=https://github.com/aircmastercode/except-said-seen
+services:
+  - type: web
+    name: expect-said-seen
+    runtime: docker
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true

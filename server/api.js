@@ -63,7 +63,7 @@ function statusOf(ctx) {
     port: config.port,
     proxy: { enabled: true, host: 'app.localhost', port: config.proxyPort || null, target: state.targetLabel || null },
     demo: { path: '/shop/', name: 'Tapri demo shop' },
-    host: { serverless: Boolean(config.serverless) },
+    host: { serverless: Boolean(config.serverless), hosted: Boolean(config.hosted) },
     voice: {
       wisprFlow: { status: 'ready', needsKey: false, note: 'The voice input. Dictate with the Wispr Flow desktop app; EXPECT takes the text Flow types. No key needed.' },
       typed: { status: 'ready', needsKey: false },
@@ -114,6 +114,7 @@ export async function handleApi(req, res, ctx) {
       if (start && start.startsWith('/shop/')) target.start = start;
       if (body.build === 'fixed') { target.build = 'fixed'; target.label = 'Tapri demo shop, fixed build v1.4.3'; }
     } else if (mode === 'proxy') {
+      if (config.hosted) throw Object.assign(new Error('Recording another site is switched off on this hosted copy. Run EXPECT on your own machine for that: docker compose up --build'), { status: 400 });
       const t = await followToFinalOrigin(resolveTarget(body.url, config));
       state.target = t.upstream;
       state.targetLabel = t.origin;
