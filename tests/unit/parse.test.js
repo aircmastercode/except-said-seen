@@ -171,6 +171,17 @@ const TABLE = [
   ["page reload nahi hona chahiye", "url unchanged"],
   ["button par pay now likha hona chahiye", "text contains \"pay now\" @button"],
   ["do items dikhne chahiye", "count eq 2 @items"],
+  // Found by using the demo shop the way a first-time user would.
+  ["I should see an error saying not a valid coupon", "exists present [error] \"not a valid coupon\""],
+  ["the status should say not found", "text contains \"not found\" @status"],
+  ["the error should say not available", "text contains \"not available\" [error]"],
+  ["masala chai should cost 150 rupees", "text eq 150 INR @price in masala chai"],
+  ["the samosa costs 90", "text eq 90 @price in samosa"],
+  ["the badge should say 3", "text eq 3 @badge"],
+  ["the coupon should be applied", "text equals \"applied\" @coupon"],
+  ["I should see 10% off", "exists present @10 percent off"],
+  ["the cart should be empty", "state empty @cart"],
+  ["the first product should be masala chai", "text equals \"masala chai\" @product #1"],
 ];
 
 test(`parser reads ${TABLE.length} phrasings as intended`, () => {

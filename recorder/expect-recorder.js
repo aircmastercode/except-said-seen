@@ -233,7 +233,20 @@
 
   var REGION_TAGS = { section: 1, article: 1, aside: 1, nav: 1, form: 1, dialog: 1, fieldset: 1, li: 1, tr: 1, details: 1, header: 1, footer: 1, table: 1 };
   var REGION_ROLES = { region: 1, group: 1, dialog: 1, alertdialog: 1, listitem: 1, row: 1, article: 1, tabpanel: 1, form: 1, navigation: 1, radiogroup: 1 };
-  var REGION_CLASS = /(?:^|[\s_-])(?:card|item|row|product|tile|panel|modal|section|group|widget|summary|drawer|line)(?:$|[\s_-])/i;
+  var REGION_WORD = /^(?:card|item|row|product|tile|panel|modal|section|group|widget|summary|drawer|line)$/;
+  // A class names the thing by its last word: "product-card" is a card (a region of its own),
+  // "product-info" and "product-grid" are not.
+  var REGION_CLASS = {
+    test: function (cls) {
+      var list = String(cls || '').split(/\s+/);
+      for (var i = 0; i < list.length; i++) {
+        var words = list[i].replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/);
+        var last = words[words.length - 1];
+        if (last && REGION_WORD.test(last)) return true;
+      }
+      return false;
+    }
+  };
   var TAG_REGION_LABEL = { nav: 'navigation', header: 'header', footer: 'footer', aside: 'sidebar' };
 
   /** The words a person would use for the area this element is: a card's title, a form's legend. */
@@ -247,6 +260,9 @@
     try {
       head = el.querySelector(tag === 'tr' ? 'th, td' : 'h1, h2, h3, h4, h5, h6, [role="heading"], legend, caption, summary, [class*="title" i], [class*="heading" i], [class*="name" i], strong, b');
     } catch (e) { head = null; }
+    // A title inside a nested region belongs to that region: a grid of cards is not named
+    // after its first card.
+    if (head && !ownsTitle(el, head)) head = null;
     if (head) {
       // "<div class="name"><strong>Samosa</strong><span>₹90 each</span></div>": the title is the
       // strong part, and words from separate elements are separate words.
@@ -257,6 +273,15 @@
       if (inner) { ht = spacedText(head); if (ht && ht.length <= 60) return ht; }
     }
     return TAG_REGION_LABEL[tag] || '';
+  }
+
+  /** Is `head` the title of `el` itself, rather than of a region nested inside it? */
+  function ownsTitle(el, head) {
+    for (var n = head.parentElement; n && n !== el; n = n.parentElement) {
+      var c = typeof n.className === 'string' ? n.className : '';
+      if (REGION_TAGS[n.localName] || REGION_ROLES[n.getAttribute('role') || ''] || (c && REGION_CLASS.test(c))) return false;
+    }
+    return true;
   }
 
   /** Text of a subtree with a space wherever an element boundary separates two pieces. */

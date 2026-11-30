@@ -171,7 +171,7 @@ function related(scene, a, b) {
 }
 
 /** Score one element against a spoken target. Returns { score, heard }. */
-export function scoreElement(target, d, scene, want) {
+export function scoreElement(target, d, scene, want, lenient = false) {
   const x = indexOf(d, scene.aliasOf);
   const parentIdx = scene.parentsOf(d).map((p) => indexOf(p, scene.aliasOf));
   const notType = (t) => t !== target.typeWord && stem(t) !== target.typeWord;
@@ -181,18 +181,20 @@ export function scoreElement(target, d, scene, want) {
 
   let base;
   if (!all.length) {
-    // The phrase was only a type ("the button", "the checkbox").
+    // The phrase was only a type ("the button", "the checkbox", "the badge").
     const roles = TYPE_ROLES[target.typeHint] || [];
-    base = roles.includes(d.role) ? 0.6 : 0;
+    base = roles.includes(d.role) || (d.kinds || []).includes(target.typeHint) ? 0.6 : 0;
   } else {
     const precisionOf = (matched) => (x.ident.size ? Math.min(1, matched.size / Math.min(x.ident.size, 6)) : 0.5);
     const flat = coverage(all, x, parentIdx, heard);
     base = flat.cov * (0.75 + 0.25 * precisionOf(flat.matched));
     if (target.scopeTokens && target.scopeTokens.length && head.length) {
-      // "quantity of masala chai": the head names the element, the scope names where it lives.
+      // "price of filter coffee": the head names the element, the scope names where it lives.
       const own = coverage(head, x, [], heard);
       const where = ctxCoverage(target.scopeTokens, x, parentIdx);
       const split = own.cov * (0.62 + 0.38 * where) * (0.75 + 0.25 * precisionOf(own.matched));
+      // Something that answers only to the scope words is the place, not the thing in it.
+      if (own.cov < 0.5 && !lenient) base *= 0.8;
       if (split > base) base = split;
     }
   }
@@ -243,15 +245,22 @@ export function resolve(target, scene, { want } = {}) {
     if (!hasWords) return empty;
   }
 
-  const scored = [];
+  let scored = [];
   const heardAll = new Map();
-  const close = [];
-  for (const d of scene.elements) {
-    const { score, base, heard } = scoreElement(target, d, scene, want);
-    if (score <= 0.2) continue;
-    if (base >= NAME_FLOOR) scored.push({ d, score, heard }); else close.push({ d, score });
-  }
-  scored.sort((a, b) => b.score - a.score || byPosition(a.d, b.d));
+  let close = [];
+  const rank = (lenient) => {
+    scored = [];
+    close = [];
+    for (const d of scene.elements) {
+      const { score, base, heard } = scoreElement(target, d, scene, want, lenient);
+      if (score <= 0.2) continue;
+      if (base >= NAME_FLOOR) scored.push({ d, score, heard }); else close.push({ d, score });
+    }
+    scored.sort((a, b) => b.score - a.score || byPosition(a.d, b.d));
+  };
+  rank(false);
+  // "price of filter coffee" on a page where nothing is called a price: fall back to the place.
+  if ((!scored.length || scored[0].score < ACCEPT) && target.scopeTokens && target.scopeTokens.length) rank(true);
   if (!scored.length || scored[0].score < ACCEPT) {
     const near = [...scored, ...close].sort((a, b) => b.score - a.score).slice(0, 3).map((s) => s.d);
     return { ...empty, near };
@@ -259,7 +268,11 @@ export function resolve(target, scene, { want } = {}) {
 
   // Ordinals pick among the group of similar matches, in reading order.
   if (target.ordinal) {
-    const group = scored.filter((s) => s.score >= Math.max(ACCEPT, scored[0].score - 0.15)).map((s) => s.d);
+    let group = scored.filter((s) => s.score >= Math.max(ACCEPT, scored[0].score - 0.15)).map((s) => s.d);
+    // "The first product" is one of the cards, not the grid that holds them.
+    const items = group.filter(isItemLike);
+    const single = group.filter((d) => !isCollectionLike(d));
+    if (items.length) group = items; else if (single.length) group = single;
     const outer = group.filter((d) => !group.some((o) => o !== d && scene.isAncestor(o, d)));
     outer.sort(byPosition);
     const pick = target.ordinal === -1 ? outer[outer.length - 1] : outer[target.ordinal - 1];
@@ -292,6 +305,26 @@ export function resolve(target, scene, { want } = {}) {
     via: 'name',
     group: target.quant === 'all' ? scored.filter((s) => s.score >= Math.max(ACCEPT, top.score - 0.12)).map((s) => s.d).sort(byPosition) : undefined
   };
+}
+
+/**
+ * Other elements that answer to the phrase about as well as the chosen one, best first.
+ * Only for phrases that name something: "the button" alone fits every button on the page.
+ */
+export function alternatives(target, scene, chosen, { want, margin = 0.15, limit = 6 } = {}) {
+  if (!target || target.deictic || target.ordinal) return [];
+  const named = (target.allTokens || target.tokens || []).some((t) => t !== target.typeWord && stem(t) !== target.typeWord);
+  if (!named) return [];
+  const fits = [];
+  let top = 0;
+  for (const d of scene.elements) {
+    const { score, base } = scoreElement(target, d, scene, want);
+    if (base < NAME_FLOOR || score < ACCEPT) continue;
+    if (score > top) top = score;
+    fits.push({ d, score });
+  }
+  return fits.filter((s) => s.score >= top - margin && (!chosen || s.d.eid !== chosen.eid))
+    .sort((a, b) => b.score - a.score || byPosition(a.d, b.d)).slice(0, limit).map((s) => s.d);
 }
 
 // ---------------------------------------------------------------------------
@@ -441,7 +474,7 @@ function isItemLike(d) {
 }
 
 /** Something that holds a set of things: a list, a grid, a table. */
-function isCollectionLike(d) {
+export function isCollectionLike(d) {
   if (/^(?:list|table|grid|listbox|menu|tree|feed|rowgroup)$/.test(d.role || '') || /^(?:ul|ol|table|tbody)$/.test(d.tag || '')) return true;
   return [...wordsOf(d.cls), ...wordsOf(d.testid)].some((w) => COLLECTION_WORDS.test(w));
 }

@@ -153,6 +153,16 @@ function canonicalize(input) {
   s = s.replace(/^(?:it|this|that|they|the (?:app|page|site|form|system|button|ui)) should (not )?(?:prevent|stop|block|keep) (?:me|us|the user|users|you|anyone|people) from (\w+ing)\b(.*)$/,
     (all, neg, gerund, rest) => `i should ${neg ? '' : 'not '}be able to ${fromGerund(gerund)}${rest}`);
 
+  // "masala chai should cost 150" / "masala chai costs 150" -> "price of masala chai should be 150"
+  const cost = /^(.+?) (?:should (not )?(?:cost|be priced at)|(?:costs|is priced at))\b(.*)$/.exec(s);
+  if (cost && cost[3].trim()) {
+    const subject = cost[1].replace(ARTICLE, '');
+    const priced = /\b(?:price|cost|amount|total|fee|charge|rate|fare)\b/.test(subject) ? subject : `price of ${subject}`;
+    const indicative = !/\bshould\b/.test(s);
+    s = `${priced} should ${cost[2] || ''}be${cost[3]}`;
+    if (indicative) return { s, mood: 'indicative' };
+  }
+
   if (/\bshould\b/.test(s)) return { s, mood };
 
   // "to see an error" (what is left of "I expect to see an error")
@@ -441,7 +451,8 @@ const TITLE_SUBJ = /^(?:the )?(?:page title|tab title|title of the page|document
 const CONSOLE_SUBJ = /^(?:the )?(?:console|browser console|dev console|logs?|console logs?|js console|javascript console)$/;
 const NET_WORDS = /\b(?:requests?|api|apis|calls?|endpoints?|responses?|server|backend|network|status code|http|xhr|fetch|webhook|payload)\b/;
 // "get" and "delete" are ordinary verbs too, so they only count as HTTP methods next to plumbing words.
-const METHOD = /\b(post|put|patch)\b|\b(get|delete)\b(?= (?:requests?|calls?|api|endpoint|to \/|\/))/;
+// "the get orders request" names a method too; "I should get the orders response" does not.
+const METHOD = /\b(post|put|patch)\b|\b(get|delete)\b(?= (?:requests?|calls?|api|endpoint|to \/|\/))|(?:^|\b(?:the|a|an) )(get|delete)\b(?= (?:\S+ ){1,2}(?:requests?|calls?|api|endpoint)\b)/;
 
 // ---------------------------------------------------------------------------
 // Expectation constructors
@@ -479,7 +490,7 @@ function parseNetwork(clause, env) {
   if (!NET_WORDS.test(c) && !pathLit && !getStatus && !/\bstatus\b/.test(c)) return null;
 
   const mm = METHOD.exec(c);
-  const method = mm ? (mm[1] || mm[2]) : undefined;
+  const method = mm ? (mm[1] || mm[2] || mm[3]) : undefined;
   const neg = /\bshould not\b|\bshould never\b|^no\b|\bnot be\b/.test(c);
 
   // What the request is about: words that are not plumbing.
@@ -1112,11 +1123,15 @@ const COMMA_NOT_TAIL = /^(.*?), not (.+)$/;
 const BARE_NOT_TAIL = /^(.*?[a-z0-9]) not (.+)$/;
 const VERBAL_BEFORE_NOT = /\b(?:should|do|does|did|is|are|was|were|can|could|will|would|must|be|may|might|has|have|had|am|or|if|but|and|been|being|shall)$/;
 
+// Words after which "not ..." is part of what the page should say: "an error saying not a valid
+// coupon", "the status should say not found".
+const QUOTING_BEFORE_NOT = /\b(?:saying|says?|said|reading|reads?|stating|states?|showing|shows?|displaying|displays?|containing|contains?|mentioning|mentions?|telling me|text|message|label|title|words?|heading|caption|like)$/;
+
 function splitNotTail(sentence) {
   let m = NOT_TAIL.exec(sentence) || COMMA_NOT_TAIL.exec(sentence);
   if (!m) {
     const b = BARE_NOT_TAIL.exec(sentence);
-    if (b && !VERBAL_BEFORE_NOT.test(b[1]) && b[2].split(' ').length <= 4 && !hasModal(b[2])) m = b;
+    if (b && !VERBAL_BEFORE_NOT.test(b[1]) && !QUOTING_BEFORE_NOT.test(b[1]) && b[2].split(' ').length <= 4 && !hasModal(b[2])) m = b;
   }
   if (!m || !m[1].trim() || !m[2].trim()) return null;
   if (hasModal(m[2])) return null;

@@ -29,6 +29,24 @@ export function isGeneratedId(id) {
   return !id || /^:|^(?:ember|radix|headlessui|react-aria|mui|rc|el|input|field|id|uid|__next)[-_:]?\d|[0-9a-f]{8,}|\d{4,}/i.test(id);
 }
 
+const VALUE_NOUN = /^(?:price|total|subtotal|amount|cost|count|qty|quantity|balance|discount|tax|fee|rating|score|stock|sum|points|credits|percent|percentage)$/;
+
+/** What a bare value is, when only its class says so: <span class="price">₹150</span> is a "Price". */
+function valueNoun(d) {
+  for (const cls of String(d.cls || '').split(/\s+/)) {
+    const words = tokenize(cls);
+    if (words.length && words.length <= 3 && words.some((w) => VALUE_NOUN.test(w))) return capitalize(words.join(' '));
+  }
+  return '';
+}
+
+/** True when the element has no name of its own and is described by what kind of value it is. */
+function namedByClass(d) {
+  const stableId = d.testid || (isGeneratedId(d.id) ? '' : d.id);
+  const text = squash(d.text || '');
+  return !d.name && !d.label && !stableId && Boolean(text) && looksLikeValue(text) && Boolean(valueNoun(d));
+}
+
 /** The words a person would use for this element. */
 export function nameOf(d) {
   if (!d) return '';
@@ -39,6 +57,7 @@ export function nameOf(d) {
   // No accessible name: what a developer called it is steadier than what it currently shows
   // (a status line is "Status", whatever it says right now).
   if (stableId && humanize(stableId)) return humanize(stableId);
+  if (namedByClass(d)) return valueNoun(d);
   if (text && text.length <= 48) return text;
   if (d.placeholder) return truncate(d.placeholder, 60);
   if (stableId) return humanize(stableId);
@@ -58,7 +77,18 @@ export function roleNoun(d) {
   return '';
 }
 
-/** `"Place order" button`, `"Cart count"`, `"Email" field` */
+/** Does naming the place add nothing? ("Increase Mysore Pak" in "Quantity of Mysore Pak") */
+function sayTheSame(name, where) {
+  const a = name.toLowerCase();
+  const b = where.toLowerCase();
+  if (a.includes(b)) return true;
+  const words = tokenize(where).filter((w) => w.length > 2);
+  const mine = new Set(tokenize(name));
+  const shared = words.filter((w) => mine.has(w)).length;
+  return shared >= 2 || (words.length > 0 && shared === words.length);
+}
+
+/** `"Place order" button`, `"Cart count"`, `"Email" field`, `"Price" in "Masala Chai"` */
 export function labelOf(d, { ctx = false } = {}) {
   if (!d) return 'the element';
   const name = nameOf(d);
@@ -66,14 +96,14 @@ export function labelOf(d, { ctx = false } = {}) {
   let label = `"${name}"`;
   if (noun && !new RegExp(`\\b${noun}\\b`, 'i').test(name)) label += ` ${noun}`;
   // Where it is, when that helps tell it apart ("Add to cart" in "Masala Chai"). Page furniture does not.
-  const where = ctx && d.ctx ? d.ctx.split(' › ').pop() : '';
-  if (where && !/^(?:header|footer|navigation|sidebar|main)$/i.test(where) && !name.toLowerCase().includes(where.toLowerCase())) {
+  // A name taken from a class ("Price") says little without where it is.
+  const where = (ctx || namedByClass(d)) && d.ctx ? d.ctx.split(' › ').pop() : '';
+  if (where && !/^(?:header|footer|navigation|sidebar|main)$/i.test(where) && !sayTheSame(name, where)) {
     label += ` in "${truncate(where, 40)}"`;
   }
   return label;
 }
 
-/** What the element currently shows: its value for form controls, its text otherwise. */
 /**
  * Is `b` what `a` was? Apps often rebuild part of the page, so "the cart total" before a click
  * and after it can be two different DOM elements.
@@ -92,6 +122,7 @@ export function sameThing(a, b) {
   return !isInteractive(a) || nameOf(a) === nameOf(b);
 }
 
+/** What the element currently shows: its value for form controls, its text otherwise. */
 export function shownText(d) {
   if (!d) return '';
   if (isFormControl(d) && d.value !== undefined && d.value !== null) return String(d.value);

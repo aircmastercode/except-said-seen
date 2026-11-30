@@ -9,11 +9,11 @@
 // network statuses, console output - so a verdict can always be traced to evidence.
 
 import { failedRequest, pathOf } from './world.js';
-import { resolve, makeScene, findKind, associatedNumber, resolveGroup } from './resolve.js';
+import { resolve, makeScene, findKind, associatedNumber, resolveGroup, alternatives, isCollectionLike } from './resolve.js';
 import { labelOf, nameOf, shownText, isFormControl, isInteractive, isCheckable, sameThing } from './describe.js';
 import {
   norm, squash, truncate, wordsToNumbers, extractNumbers, soleNumber, formatNumber, numbersEqual, tokenize, stem,
-  wordSimilarity, relTime, joinList, capitalize
+  wordSimilarity, editDistance, relTime, joinList, capitalize
 } from './text.js';
 import { STATE_WORDS, KIND_NOUN, COMPOUNDS, areSynonyms } from './lexicon.js';
 import { describeExpectation } from './parse.js';
@@ -28,9 +28,24 @@ const verdict = (status, expected, seen, extra = {}) => ({ status, expected, see
 export function canon(s) {
   let out = wordsToNumbers(norm(s));
   for (const [rx, to] of COMPOUNDS) out = out.replace(rx, to);
+  // "10% off" on the page is "10 percent off" when spoken.
+  out = out.replace(/(\d)\s*%/g, '$1 percent ');
   return out.replace(/[^\p{L}\p{N}%₹$€£./@+\- ]+/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 const loose = (s) => canon(s).replace(/[^\p{L}\p{N}]/gu, '');
+
+/**
+ * Could `said` be a mis-hearing of `shown`? One letter apart, and not simply another form of
+ * the same word: "Add" and "Added", "Apply" and "Applied" are different messages, and telling
+ * them apart is often the whole point of the check.
+ */
+function misheard(shown, said) {
+  if (shown === said) return true;
+  if (/\d/.test(shown) || /\d/.test(said)) return false;
+  if (Math.min(shown.length, said.length) < 4) return false;
+  if (stem(shown) === stem(said)) return false;
+  return editDistance(shown, said, 1) <= 1;
+}
 
 function fuzzyContains(haystack, needle) {
   const hw = canon(haystack).split(' ').filter(Boolean);
@@ -38,13 +53,16 @@ function fuzzyContains(haystack, needle) {
   if (!nw.length || nw.length > hw.length) return false;
   for (let i = 0; i + nw.length <= hw.length; i++) {
     let ok = true;
+    let slips = 0;
     for (let j = 0; j < nw.length; j++) {
       const a = hw[i + j].replace(/[^\p{L}\p{N}]/gu, '');
       const b = nw[j].replace(/[^\p{L}\p{N}]/gu, '');
       if (a === b) continue;
-      if (wordSimilarity(a, b) < 0.78) { ok = false; break; }
+      if (!misheard(a, b)) { ok = false; break; }
+      slips += 1;
     }
-    if (ok) return true;
+    // One slip in a phrase is a mis-hearing; a single word that differs is a different word.
+    if (ok && slips <= 1 && nw.length > slips) return true;
   }
   return false;
 }
@@ -315,13 +333,38 @@ function evalTextOn(e, S, r, d) {
     }
   }
 
-  const seen = shown ? `${lbl} says "${truncate(shown, 100)}"` : `${lbl} is empty`;
+  let seen = shown ? `${lbl} says "${truncate(shown, 100)}"` : `${lbl} is empty`;
+  const notes = [];
+  if (fuzzy) notes.push('matched allowing for a mis-heard word');
+
+  // A label that flashes ("Added", "Copied", "Saving…") and goes back: it did say that.
+  if (!ok && (op === 'equals' || op === 'contains' || op === 'startsWith' || op === 'endsWith')) {
+    const flash = saidDuringWindow(d, S, (text) => compareString(text, op, e.value, e.quoted).ok || (mode !== op && compareString(text, 'contains', e.value, e.quoted).ok));
+    if (flash) {
+      ok = true;
+      seen = `${lbl} said "${truncate(flash.text, 80)}" (${when(S, flash.t)})${shown ? `, then "${truncate(shown, 60)}"` : ''}`;
+      notes.push('it had changed again by the time you finished speaking');
+    }
+  }
+
   const out = verdict(ok ? 'match' : 'mismatch', expected, seen, {
     element: evidenceOf(d),
     assertion: { type: 'text', el: d, mode, value: e.value, field: isFormControl(d) }
   });
-  if (fuzzy) out.notes = ['matched allowing for a mis-heard word'];
+  if (notes.length) out.notes = notes;
   return out;
+}
+
+/** Texts the element showed between the action and the moment of judgement, oldest first. */
+function saidDuringWindow(d, S, test) {
+  const { world, frame } = S;
+  if (!frame.trigger) return null;
+  for (const v of world.hist.get(d.eid) || []) {
+    if (v.t < frame.trigger.t || v.t > frame.tEval || !v.d || !v.d.vis) continue;
+    const text = shownText(v.d);
+    if (text && test(text)) return { text, t: v.t };
+  }
+  return null;
 }
 
 /** "the toast should say ...": a target named only by what kind of thing it is. */
@@ -350,7 +393,18 @@ function evalText(e, S) {
   const r = resolveTarget(e.target, S, want);
   if (!r.el) return notFound(e, S, r);
   if (e.target.quant === 'all' && r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalTextOn(e, S, r, d));
-  return withNotes(evalTextOn(e, S, r, r.el), r);
+  const first = evalTextOn(e, S, r, r.el);
+  // Several elements can answer to one word ("coupon": the field, the button, the message).
+  // If the best guess does not say it and another one does, that is the one that was meant.
+  if (first.status === 'mismatch' && e.valueType !== 'number' && !e.valueRef && /^(?:equals|contains|startsWith|endsWith)$/.test(e.op)) {
+    for (const other of alternatives(e.target, S.scene, r.el)) {
+      const v = evalTextOn(e, S, r, other);
+      if (v.status !== 'match') continue;
+      v.notes = [...(v.notes || []), `several elements answer to ${targetWords(e.target)}; this is the one that says it`];
+      return v;
+    }
+  }
+  return withNotes(first, r);
 }
 
 // ---------------------------------------------------------------------------
@@ -418,7 +472,46 @@ function evalState(e, S) {
   const r = resolveTarget(e.target, S, WANT_FOR_STATE[e.op]);
   if (!r.el) return notFound(e, S, r);
   if (e.target.quant === 'all' && r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalStateOn(e, S, d));
+  if ((e.op === 'empty' || e.op === 'filled') && !isFormControl(r.el)) return evalEmptiness(e, S, r);
   return withNotes(evalStateOn(e, S, r.el), r);
+}
+
+/**
+ * "the cart should be empty" about something that is not a field. The word may name a link,
+ * an icon, a heading and a list all at once; what answers the question is whichever of them
+ * shows how much is in it.
+ */
+function evalEmptiness(e, S, r) {
+  const pool = [r.el, ...alternatives(e.target, S.scene, r.el, { margin: 0.3, limit: 14 })];
+  const expected = `${capitalize(targetWords(e.target))} is ${e.op === 'empty' ? 'empty' : 'not empty'}`;
+  const done = (state, seen, d, assertion) => verdict(state === e.op ? 'match' : 'mismatch', expected, seen, { element: evidenceOf(d), assertion });
+  const visibleKids = (d) => S.now.filter((o) => o.p === d.eid && o.vis);
+
+  // 1. It says so itself: "Your cart is empty."
+  for (const d of pool) {
+    const text = shownText(d);
+    if (text && text.length <= 160 && EMPTY_TEXT.test(text) && !isInteractive(d)) {
+      return done('empty', `${labelOf(d)} says "${truncate(text, 80)}"`, d, { type: 'visible', el: d });
+    }
+  }
+  // 2. Something that holds a set of things: count them.
+  for (const d of pool) {
+    if (isInteractive(d) || !isCollectionLike(d)) continue;
+    const n = visibleKids(d).length;
+    return done(n ? 'filled' : 'empty', n ? `${labelOf(d)} has ${n} ${n === 1 ? 'entry' : 'entries'}` : `${labelOf(d)} has nothing in it`, d, { type: 'state', el: d, op: n ? 'filled' : 'empty' });
+  }
+  // 3. A counter next to it: the badge on a cart icon.
+  for (const d of pool) {
+    const n = soleNumber(shownText(d));
+    const counter = (d.kinds || []).includes('badge') || /\b(?:count|counter|badge|qty|quantity)\b/i.test(`${d.cls || ''} ${d.testid || ''}`.replace(/[-_]/g, ' '));
+    if (n === null || !counter) continue;
+    return done(n === 0 ? 'empty' : 'filled', `${labelOf(d)} shows ${formatNumber(n)}`, d, { type: 'text', el: d, mode: 'number', op: e.op === 'empty' ? 'eq' : 'ne', value: 0 });
+  }
+  // 4. The element itself, by what it contains.
+  if (!isInteractive(r.el)) return withNotes(evalStateOn(e, S, r.el), r);
+  return verdict('unverified', expected, `Nothing on this page shows whether ${targetWords(e.target)} is empty. Say what should be shown instead, for example "the cart count should be zero".`, {
+    reason: 'not-applicable', element: evidenceOf(r.el)
+  });
 }
 
 /** "both buttons should be disabled": every member must pass. */
@@ -919,9 +1012,10 @@ function evalNetwork(e, S) {
   }
 
   let matches = matchRequests(e, reqs);
-  if (!e.target && !e.method && e.op === 'status' && matches.length > 1) {
-    // "It should return 400": the request the action was for, i.e. the one that changes something.
-    const writes = matches.filter((n) => (n.method || 'GET').toUpperCase() !== 'GET');
+  if (!e.method && e.op === 'status' && matches.length > 1) {
+    // "The orders request should return 201": of a POST and the GET that follows it, the one
+    // the action was for - the one that changes something.
+    const writes = matches.filter((n) => !/^(?:GET|HEAD|OPTIONS)$/.test((n.method || 'GET').toUpperCase()));
     if (writes.length) matches = writes;
   }
   const recipe = { type: 'network', mode: e.op, method: e.method, urlPart: e.target ? (e.target.path || e.target.tokens.join('-')) : (matches[0] ? pathOf(matches[0].url).split('?')[0] : undefined), value: e.value, negated: e.negated };

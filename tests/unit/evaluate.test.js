@@ -560,6 +560,141 @@ test('outcome: "the payment should fail" against a page that claims success', ()
 });
 
 // ---------------------------------------------------------------------------
+// found by using the demo shop the way a first-time user would
+// ---------------------------------------------------------------------------
+
+test('a label that flashes and goes back did say it', () => {
+  const add = (text) => button({ eid: 'p1:add', testid: 'add-filter-coffee', name: text, text });
+  const r = scene([add('Add to cart')]);
+  r.wait(1000).click(add('Add to cart')).wait(20).snap([add('Added')]).wait(900).snap([add('Add to cart')]).settle(50);
+  r.wait(300).say('the button should say added');
+  r.wait(300).say('the button should say removed');
+  const a = analyze(r.build());
+  const c = check(a, 0);
+  assert.equal(c.status, 'match');
+  assert.match(c.verdict.seen, /^"Add to cart" button said "Added" \(\+0\.0s after you clicked "Add to cart"\), then "Add to cart"$/);
+  assert.deepEqual(c.verdict.notes, ['it had changed again by the time you finished speaking']);
+  assert.equal(check(a, 1).status, 'mismatch');
+});
+
+test('"Add" is not "Added": another form of the word is a different message', () => {
+  const r = scene([button({ name: 'Apply', text: 'Apply' })]);
+  r.wait(1000).say('the apply button should say applied');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+  assert.equal(c.verdict.seen, '"Apply" button says "Apply"');
+});
+
+test('when several elements answer to a word, the one that says it is the one that was meant', () => {
+  const form = el({ eid: 'p1:form', tag: 'form', role: 'form', name: 'Coupon', cls: 'coupon-form', text: 'Apply' });
+  const input = el({ tag: 'input', role: 'textbox', testid: 'coupon', name: 'Coupon code', value: 'CHAI10', p: form.eid });
+  const apply = button({ testid: 'apply-coupon', name: 'Apply', text: 'Apply', ctx: 'Coupon', p: form.eid });
+  const message = el({ tag: 'p', testid: 'coupon-message', cls: 'field-ok', text: '10% off your order applied' });
+  const r = scene([input, apply, form, message]);
+  r.wait(1000).say('the coupon should be applied');
+  r.wait(300).say('the coupon should be rejected');
+  r.wait(300).say('I should see 10% off');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 0).verdict.seen, '"Coupon message" says "10% off your order applied"');
+  assert.match(check(a, 0).verdict.notes.join(' '), /several elements answer to "coupon"/);
+  assert.equal(check(a, 1).status, 'mismatch');
+  assert.equal(check(a, 2).status, 'match', '"10 percent off" as spoken matches "10% off" as written');
+});
+
+test('"the cart should be empty" is answered by whatever shows how much is in it', () => {
+  const link = el({ tag: 'a', role: 'link', name: 'Cart', text: 'Cart', href: '/cart' });
+  const badge = (n) => el({ eid: 'p1:badge', tag: 'span', testid: 'cart-count', cls: 'badge', kinds: ['badge'], text: String(n) });
+
+  const none = scene([link, badge(0)]);
+  none.wait(1000).say('the cart should be empty');
+  assert.equal(verdictOf(none).status, 'match');
+  assert.equal(verdictOf(none).verdict.seen, '"Cart count" badge shows 0');
+
+  const some = scene([link, badge(3)]);
+  some.wait(1000).say('the cart should be empty');
+  some.wait(300).say('the cart should not be empty');
+  assert.equal(check(analyze(some.build()), 0).status, 'mismatch');
+  assert.equal(check(analyze(some.build()), 1).status, 'match');
+
+  // On the cart page itself: the list, or the line that says it is empty.
+  const list = el({ eid: 'p1:list', tag: 'ul', role: 'list', testid: 'cart-lines', name: 'Cart items' });
+  const row = el({ tag: 'li', role: 'listitem', testid: 'cart-line-samosa', cls: 'cart-line', text: 'Samosa ₹90', p: list.eid });
+  const full = scene([link, row, list]);
+  full.wait(1000).say('the cart should be empty');
+  assert.equal(verdictOf(full).status, 'mismatch');
+  assert.equal(verdictOf(full).verdict.seen, '"Cart items" has 1 entry');
+
+  const says = scene([link, el({ tag: 'div', testid: 'cart-empty', cls: 'empty', text: 'Your cart is empty.' })]);
+  says.wait(1000).say('the cart should be empty');
+  assert.equal(verdictOf(says).status, 'match');
+  assert.match(verdictOf(says).verdict.seen, /says "Your cart is empty\."/);
+
+  // Only a link named Cart: nothing on the page answers the question, and EXPECT says so.
+  const only = scene([link]);
+  only.wait(1000).say('the cart should be empty');
+  assert.equal(verdictOf(only).status, 'unverified');
+  assert.match(verdictOf(only).verdict.seen, /Nothing on this page shows whether "cart" is empty/);
+});
+
+/** Two product cards in a grid, each with a title and a bare price. */
+function menu() {
+  const grid = el({ eid: 'p1:grid', tag: 'div', testid: 'product-grid', cls: 'product-grid', box: [0, 100, 800, 400] });
+  const card = (id, title, price, x) => {
+    const c = el({ eid: `p1:${id}`, tag: 'article', role: 'article', testid: `product-${id}`, cls: 'product-card', text: `${title} ₹${price} Add to cart`, p: grid.eid, box: [x, 120, 200, 300] });
+    const h = el({ tag: 'h3', role: 'heading', level: 3, name: title, text: title, cls: 'product-name', p: c.eid, box: [x, 130, 200, 20] });
+    const p = el({ tag: 'span', cls: 'price', text: `₹${price}`, ctx: title, p: c.eid, box: [x, 300, 60, 20] });
+    return [h, p, c];
+  };
+  return [...card('masala-chai', 'Masala Chai', 150, 0), ...card('filter-coffee', 'Filter Coffee', 180, 220), grid];
+}
+
+test('"the first product" is a card, not the grid that holds the cards', () => {
+  const r = scene(menu());
+  r.wait(1000).say('the first product should be masala chai');
+  r.wait(300).say('the first product should be filter coffee');
+  r.wait(300).say('the second product should be filter coffee');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 0).verdict.element.testid, 'product-masala-chai');
+  assert.equal(check(a, 1).status, 'mismatch');
+  assert.equal(check(a, 2).status, 'match');
+});
+
+test('"the price of filter coffee" is the price inside that card, named by what and where it is', () => {
+  const r = scene(menu());
+  r.wait(1000).say('the price of filter coffee should be 180');
+  r.wait(300).say('masala chai should cost 180 rupees');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 0).verdict.seen, '"Price" in "Filter Coffee" shows "₹180"');
+  assert.equal(check(a, 1).status, 'mismatch');
+  assert.equal(check(a, 1).verdict.seen, '"Price" in "Masala Chai" shows "₹150"');
+  assert.equal(check(a, 1).headline, '"Price" in "Masala Chai" shows 150 instead of 180');
+});
+
+test('a thing named only by its kind: "the badge should say 3"', () => {
+  const badge = el({ tag: 'span', testid: 'cart-count', cls: 'badge', kinds: ['badge'], text: '2' });
+  const r = scene([badge, button({ name: 'Cart' })]);
+  r.wait(1000).say('the badge should say 3');
+  const c = verdictOf(r);
+  assert.equal(c.status, 'mismatch');
+  assert.equal(c.verdict.seen, '"Cart count" badge shows 2');
+});
+
+test('network: of a POST and the GET that follows it, "the request" is the one that changed something', () => {
+  const place = button({ name: 'Place order' });
+  const r = scene([place]);
+  r.wait(1000).click(place).wait(20).net('POST', '/api/orders', 201).wait(40).net('GET', '/api/orders/1042', 200).settle(100);
+  r.wait(1000).say('the orders request should return 201');
+  r.wait(300).say('the get orders request should return 200');
+  const a = analyze(r.build());
+  assert.equal(check(a, 0).status, 'match');
+  assert.equal(check(a, 0).verdict.seen, 'POST /api/orders returned 201');
+  assert.equal(check(a, 1).status, 'match');
+});
+
+// ---------------------------------------------------------------------------
 // string comparison
 // ---------------------------------------------------------------------------
 
