@@ -68,6 +68,25 @@ test('the main screen is served, with no keys and no .env', async () => {
   assert.ok(status.xray.demo.files > 10, 'the demo shop source was scanned at start-up');
 });
 
+test('port 3000 shows the studio under any host name; only app.localhost is the app under test', async () => {
+  const ask = (host) => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port: S.config.port, path: '/', headers: { host } }, (res) => {
+      let body = '';
+      res.on('data', (c) => { body += c; });
+      res.on('end', () => resolve(body));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+  // However the port is reached (an IP address, a tunnel, a domain that starts with "app."), it is the studio.
+  for (const host of ['203.0.113.7:3000', 'expect.example.org', 'app.example.com', 'app.example.com:3000', 'apple.localhost:3000', 'my-app.localhost', 'app.localhost.example.com']) {
+    assert.match(await ask(host), /<title>EXPECT - Said ≠ Seen<\/title>/, host);
+  }
+  for (const host of [`app.localhost:${S.config.port}`, 'app.localhost', 'APP.LOCALHOST:80']) {
+    assert.match(await ask(host), /<title>Tapri/, host);
+  }
+});
+
 test('optional features say "key not set" instead of failing', async () => {
   const r = await S.json('/__expect__/transcribe', { method: 'POST', body: { audio: 'x' } });
   assert.equal(r.status, 501);

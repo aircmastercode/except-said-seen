@@ -192,7 +192,11 @@ export function createProxyHandlers({ hub, settings, config, getTarget }) {
   return { onRequest, onUpgrade };
 }
 
-/** Requests for app.<host> on the studio port are for the app under test. */
+/**
+ * Requests addressed to app.localhost on the studio port are for the app under test.
+ * Only that exact name: under any other host name (an IP address, a tunnel, a domain that
+ * happens to start with "app.") the port shows the studio.
+ */
 export function isProxyHost(req) {
-  return /^app\./i.test(String(req.headers.host || ''));
+  return /^app\.localhost(?::\d+)?$/i.test(String(req.headers.host || ''));
 }
