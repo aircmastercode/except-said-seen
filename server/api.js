@@ -40,6 +40,7 @@ function statusOf(ctx) {
     tagline: 'Said ≠ Seen',
     version: config.version,
     ports: { studio: config.port, proxy: config.proxyPort || null, shop: config.shopPort || null },
+    port: config.port,
     proxy: { enabled: true, host: 'app.localhost', port: config.proxyPort || null, target: state.targetLabel || null },
     demo: { path: '/shop/', name: 'Tapri demo shop' },
     voice: {

@@ -3,7 +3,7 @@
 //   #/s/<id>    one recording (live while recording, the report afterwards)
 
 import { h, clear } from './dom.js';
-import { api } from './api.js';
+import { api, MOUNT } from './api.js';
 import { mountStart } from './start.js';
 import { mountSession } from './session.js';
 
@@ -35,6 +35,8 @@ async function route() {
   }
   if (mine !== token) return;
   const m = /^#\/s\/([\w-]+)/.exec(location.hash);
+  // The start screen belongs to the studio's own origin.
+  if (!m && MOUNT) { location.replace(`${location.protocol}//${location.hostname.replace(/^app\./, '')}:${ctx.status.port}/`); return; }
   unmount = m ? mountSession(root, m[1], ctx) : mountStart(root, ctx);
 }
 

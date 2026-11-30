@@ -13,7 +13,7 @@ import { Hub } from './hub.js';
 import { guard, sendJSON, sendText, serveStatic } from './http.js';
 import { handleExpect } from './expect-api.js';
 import { handleApi } from './api.js';
-import { createProxy, createProxyHandlers, isProxyHost } from './proxy.js';
+import { createProxyHandlers, isProxyHost } from './proxy.js';
 import { injectRecorder } from './inject.js';
 import { scanLocal } from './xray/index.js';
 import { rewriteExpectation } from './integrations/llm.js';
@@ -93,8 +93,27 @@ export function createExpect(config, { log = () => {} } = {}) {
   // The same proxy answers on app.localhost:<studio port>, so one published port is enough.
   const vhost = createProxyHandlers({ hub, settings, config, getTarget: () => state.target });
 
+  /**
+   * On the app's origin the studio is also served, under /__expect__/. The studio page and the
+   * app in its frame are then one origin, so the app's cookies, logins and storage behave as
+   * they do in a tab of their own. (In a frame on another site, browsers withhold them.)
+   */
+  const studioOnAppOrigin = async (req, res) => {
+    const m = /^\/__expect__\/(studio|engine|api)(?=[/?]|$)/.exec(req.url);
+    if (!m) return false;
+    let rest = req.url.slice(m[0].length);
+    if (!rest.startsWith('/')) rest = '/' + rest;
+    req.url = m[1] === 'studio' ? rest : `/${m[1]}${rest}`;
+    await route(req, res);
+    return true;
+  };
+
   const main = http.createServer(guard(async (req, res) => {
-    if (isProxyHost(req)) { await vhost.onRequest(req, res); return; }
+    if (isProxyHost(req)) { if (!(await studioOnAppOrigin(req, res))) await vhost.onRequest(req, res); return; }
+    await route(req, res);
+  }));
+
+  async function route(req, res) {
     const url = new URL(req.url, 'http://expect.local');
     const p = url.pathname;
     if (p === '/healthz') { sendText(res, 200, 'ok'); return; }
@@ -113,14 +132,21 @@ export function createExpect(config, { log = () => {} } = {}) {
       if (serveStatic(req, res, STUDIO, p)) return;
     }
     sendJSON(res, 404, { error: 'Not found' });
-  }));
+  }
 
   trackTunnels(main);
   main.on('upgrade', (req, socket, head) => {
     if (isProxyHost(req)) vhost.onUpgrade(req, socket, head); else socket.destroy();
   });
 
-  const proxy = config.proxyPort || config.proxyPort === 0 && config.enableProxy ? trackTunnels(createProxy({ hub, settings, config, getTarget: () => state.target })) : null;
+  // The same thing on a port of its own, for browsers that do not resolve app.localhost.
+  let proxy = null;
+  if (config.proxyPort || (config.proxyPort === 0 && config.enableProxy)) {
+    proxy = trackTunnels(http.createServer(guard(async (req, res) => {
+      if (!(await studioOnAppOrigin(req, res))) await vhost.onRequest(req, res);
+    })));
+    proxy.on('upgrade', vhost.onUpgrade);
+  }
   let shopServer = null;
 
   return {

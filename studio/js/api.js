@@ -1,7 +1,11 @@
 // Calls to the EXPECT server.
 
+// While recording an app through the proxy, the studio is loaded from the app's own origin,
+// where everything of EXPECT's lives under /__expect__/ (see server/app.js).
+export const MOUNT = location.pathname.startsWith('/__expect__/studio') ? '/__expect__' : '';
+
 async function request(method, path, body) {
-  const res = await fetch(path, {
+  const res = await fetch(MOUNT + path, {
     method,
     headers: body === undefined ? undefined : { 'content-type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body)
@@ -35,7 +39,7 @@ export const api = {
 
 /** Live updates for one recording. Returns a function that closes the stream. */
 export function openStream(id, onSession, onError) {
-  const es = new EventSource(`/api/sessions/${id}/stream`);
+  const es = new EventSource(`${MOUNT}/api/sessions/${id}/stream`);
   es.addEventListener('session', (e) => {
     try { onSession(JSON.parse(e.data)); } catch { /* ignore a malformed frame */ }
   });

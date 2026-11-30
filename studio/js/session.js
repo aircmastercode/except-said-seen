@@ -2,10 +2,10 @@
 // While recording the right side is a live timeline; once stopped it is the report.
 
 import { h, clear, icon, STATUS, clock } from './dom.js';
-import { api, openStream } from './api.js';
+import { api, openStream, MOUNT } from './api.js';
 import { Driver, scriptFromAnalysis } from './driver.js';
 import { renderReport, SOURCE_LABEL } from './report.js';
-import { parseUtterance } from '/engine/parse.js';
+import { parseUtterance } from '../../engine/parse.js';
 
 const STEP_ICON = { open: 'open', goto: 'open', reload: 'reload', back: 'back', click: 'click', dblclick: 'click', fill: 'type', key: 'key', select: 'select', check: 'check', uncheck: 'x', upload: 'download' };
 
@@ -34,7 +34,7 @@ export function mountSession(root, id, ctx) {
   const runBar = h('div', { class: 'run-bar', hidden: true });
   const el = h('div', { class: 'session', dataset: { mode: 'loading' } },
     h('header', { class: 'topbar' },
-      h('a', { class: 'brand', href: '#/', title: 'Back to start' }, h('span', { class: 'brand-mark' }), h('span', { class: 'brand-name' }, 'EXPECT')),
+      h('a', { class: 'brand', href: '#/', title: 'Back to start', onclick: (e) => { if (onAppOrigin) { e.preventDefault(); location.href = home(); } } }, h('span', { class: 'brand-mark' }), h('span', { class: 'brand-name' }, 'EXPECT')),
       title,
       controls),
     runBar,
@@ -43,17 +43,27 @@ export function mountSession(root, id, ctx) {
       h('aside', { class: 'panel' }, tabs, body, composer)));
   clear(root, el);
 
-  // The app under test needs an origin of its own. On this machine that is app.localhost on the
-  // same port (browsers resolve *.localhost to loopback); from elsewhere it is the proxy port.
-  const proxyOrigin = () => {
+  // An app recorded through the proxy gets an origin of its own: app.localhost on this port
+  // (Chrome, Edge and Firefox resolve *.localhost to this machine), otherwise the proxy port.
+  // The studio then moves to that origin too, so the app's frame is same-origin with it and
+  // the app's cookies and logins work exactly as they do in a tab of their own.
+  const onAppOrigin = MOUNT !== '';
+  const appOrigin = () => {
     const local = /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
-    if (local || !ctx.status.proxy.port) return `${location.protocol}//app.localhost${location.port ? `:${location.port}` : ''}`;
+    const safari = /^((?!chrome|chromium|android|crios|fxios|edg).)*safari/i.test(navigator.userAgent);
+    if ((local && !safari) || !ctx.status.proxy.port) return `${location.protocol}//app.localhost${location.port ? `:${location.port}` : ''}`;
     return `${location.protocol}//${location.hostname}:${ctx.status.proxy.port}`;
+  };
+  /** Where the studio's start screen lives. */
+  const home = () => {
+    if (!onAppOrigin) return '#/';
+    const host = location.hostname.replace(/^app\./, '');
+    return `${location.protocol}//${host}:${ctx.status.port}/#/`;
   };
   const frameSrc = (v) => {
     const t = v.target || {};
     if (t.mode === 'demo') return t.start || '/shop/?fresh=1';
-    if (t.mode === 'proxy') return proxyOrigin() + (t.path || '/');
+    if (t.mode === 'proxy') return (onAppOrigin ? '' : appOrigin()) + (t.path || '/');
     return null;
   };
 
@@ -160,7 +170,7 @@ export function mountSession(root, id, ctx) {
         h('button', { class: 'btn stop', type: 'button', disabled: stopping || Boolean(run), onclick: stop }, icon('stop', 14), stopping ? ' Building the report…' : ' Stop and build the report'));
     } else {
       clear(controls,
-        h('a', { class: 'btn', href: '#/' }, icon('record', 14), ' New recording'));
+        h('a', { class: 'btn', href: home() }, icon('record', 14), ' New recording'));
     }
   }
 
@@ -324,6 +334,11 @@ export function mountSession(root, id, ctx) {
       clear(root, h('main', { class: 'boot' }, h('h1', {}, 'Recording not found'), h('p', {}, err.message), h('a', { class: 'btn primary', href: '#/' }, 'Back to start')));
       return;
     }
+    // A live recording of a proxied app is shown from the app's own origin (see appOrigin).
+    if (view.recording && view.target && view.target.mode === 'proxy' && !onAppOrigin) {
+      location.replace(`${appOrigin()}/__expect__/studio/#/s/${id}`);
+      return;
+    }
     el.dataset.mode = view.recording ? 'recording' : 'review';
     tab = view.recording ? 'timeline' : 'report';
     if (view.recording) buildStage();
@@ -339,7 +354,12 @@ export function mountSession(root, id, ctx) {
       api.session(view.target.rerunOf).then((b) => { baseline = b; if (!disposed) renderPanel(); }).catch(() => {});
     }
 
-    const queued = ctx.takeRun(id);
+    let queued = ctx.takeRun(id);
+    // A re-run that has not started (the page was just opened for it, perhaps on another
+    // origin) rebuilds its script from the recording it repeats.
+    if (!queued && view.recording && driver && view.target && view.target.rerunOf && !view.events) {
+      try { queued = { script: scriptFromAnalysis((await api.session(view.target.rerunOf)).analysis) }; } catch { queued = null; }
+    }
     if (queued && view.recording && driver) {
       // Wait until the recorder in the frame is up and recording, then drive it.
       let hello = driver.lastHello && driver.lastHello.recording ? driver.lastHello : await driver.waitHello(15000, (m) => m.recording);

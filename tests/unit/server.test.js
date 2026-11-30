@@ -352,6 +352,19 @@ test('the proxy makes a locked-down app recordable and keeps it on the proxy ori
     assert.equal((await get('/nope')).status, 404);
     const rec = await get('/__expect__/state');
     assert.equal(JSON.parse(rec.body).session, id, 'recorder endpoints are served on the proxy origin too');
+
+    // The studio is served on the app's origin as well, entirely under /__expect__/ ...
+    const studio = await get('/__expect__/studio/');
+    assert.match(studio.body, /<title>EXPECT - Said ≠ Seen<\/title>/);
+    assert.equal((await get('/__expect__/studio/js/main.js')).status, 200);
+    assert.equal((await get('/__expect__/engine/parse.js')).status, 200);
+    assert.equal(JSON.parse((await get('/__expect__/api/status')).body).version, '0.1.0');
+    assert.equal(JSON.parse((await get(`/__expect__/api/sessions/${id}`)).body).id, id);
+    // ... so every other path, including the app's own /api, still goes to the app.
+    const before = seen.length;
+    assert.equal((await get('/api/status')).status, 404);
+    assert.equal(seen[seen.length - 1].url, '/api/status');
+    assert.equal(seen.length, before + 1);
   }
 
   await upstream.close();

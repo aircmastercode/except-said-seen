@@ -85,6 +85,11 @@ export class Driver {
   }
 }
 
+/** A page address without its origin: a re-run stays on whichever origin the app is shown from. */
+function pathOf(url) {
+  try { const u = new URL(url); return u.pathname + u.search + u.hash; } catch { return url; }
+}
+
 /** Turn a finished recording back into a script: its steps, with each expectation after the step it followed. */
 export function scriptFromAnalysis(analysis) {
   const steps = [];
@@ -100,7 +105,7 @@ export function scriptFromAnalysis(analysis) {
         type: s.type === 'dblclick' ? 'click' : s.type, sel: s.el && s.el.sel, loc: s.el && s.el.loc, value: s.value, key: s.key,
         mods: s.mods, optionText: s.optionText, label: s.text
       });
-    } else if (s.type === 'goto') steps.push({ type: 'goto', url: s.url });
+    } else if (s.type === 'goto') steps.push({ type: 'goto', url: pathOf(s.url) });
     else if (s.type === 'reload') steps.push({ type: 'reload' });
     else if (s.type === 'back') steps.push({ type: 'back' });
     for (const it of saidAfter(s.n)) steps.push(say(it));

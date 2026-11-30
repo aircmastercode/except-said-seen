@@ -192,14 +192,6 @@ export function createProxyHandlers({ hub, settings, config, getTarget }) {
   return { onRequest, onUpgrade };
 }
 
-/** The proxy on a port of its own. */
-export function createProxy(deps) {
-  const { onRequest, onUpgrade } = createProxyHandlers(deps);
-  const server = http.createServer(onRequest);
-  server.on('upgrade', onUpgrade);
-  return server;
-}
-
 /** Requests for app.<host> on the studio port are for the app under test. */
 export function isProxyHost(req) {
   return /^app\./i.test(String(req.headers.host || ''));

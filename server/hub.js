@@ -225,6 +225,16 @@ export class Hub {
       }
       value.xray = { id: map.id, name: map.name };
     }
+    // A proxied app was seen at the proxy's address. Reports and exported tests name its own.
+    if (s.target && s.target.mode === 'proxy' && s.target.origin && value.env.url) {
+      let seenAt = '';
+      try { seenAt = new URL(value.env.url).origin; } catch { seenAt = ''; }
+      const own = (text) => (seenAt && typeof text === 'string' ? text.split(seenAt).join(s.target.origin) : text);
+      if (seenAt && seenAt !== s.target.origin) {
+        value.env.url = own(value.env.url);
+        for (const step of value.steps) { step.text = own(step.text); if (step.url) step.url = own(step.url); }
+      }
+    }
     Object.defineProperty(s, '_cache', { value: { key, value }, enumerable: false, writable: true, configurable: true });
     return value;
   }
