@@ -4,8 +4,6 @@
 
 Hackathon submission for Track 1, Voice-first tools.
 
-![The report: what was said, what the app did, and the code suspected of causing it](docs/img/report.png)
-
 ## Run it
 
 ```bash
@@ -32,7 +30,7 @@ The guided demo takes about 40 seconds and needs no microphone. It reproduces a 
 | Go to checkout | "The place order button should be disabled." | It is enabled |
 | Place an order the server rejects | "I expect an error, not success." | "Order placed!" appears |
 
-![Recording: the app on the left, what was said and seen on the right](docs/img/recording.png)
+While it runs, the app is on the left and a timeline of what was said and seen is on the right.
 
 When it stops you get a report. For each mismatch it shows what was said, what was seen, the request or console error behind it, and the lines of source most likely responsible. The first one points at this, in the shop's own code:
 
@@ -43,9 +41,7 @@ export function cartCount(cart) {
 }
 ```
 
-From the report you can copy a GitHub issue, download a Playwright test in which every sentence you said is an assertion, and press **Re-run against the fixed build**. The shop has a second build with its bugs fixed; the same steps and the same sentences then come out green:
-
-![After the fix: every mismatch has become a match](docs/img/after-fix.png)
+From the report you can copy a GitHub issue, download a Playwright test in which every sentence you said is an assertion, and press **Re-run against the fixed build**. The shop has a second build with its bugs fixed; the same steps and the same sentences then come out green, shown side by side with the first run.
 
 ## Why
 
@@ -96,9 +92,7 @@ Every verdict is one of three things: **Said = Seen**, **Said ≠ Seen**, or **n
 
 On the start screen, paste your app's URL under **Test your own app**. EXPECT serves it through a proxy with the recorder added. Nothing in your app changes, and its cookies and logins work as usual.
 
-![A public practice site, logged in and recorded inside EXPECT](docs/img/third-party.png)
-
-This is [saucedemo.com](https://www.saucedemo.com), a public site for practising test automation, signed in as its `problem_user`. EXPECT had never seen it. Seven sentences were said. Five matched. The two that did not are real defects of that user: adding a second item left the cart badge at 1, and sorting by price left the first price at $29.99 instead of $7.99. Scanning the site's public repository first attached, to each, the React components where those elements are defined.
+It was tried on [saucedemo.com](https://www.saucedemo.com), a public site for practising test automation, signed in as its `problem_user`. EXPECT had never seen it. Seven sentences were said. Five matched. The two that did not are real defects of that user: adding a second item left the cart badge at 1, and sorting by price left the first price at $29.99 instead of $7.99. Scanning the site's public repository first attached, to each, the React components where those elements are defined.
 
 Notes:
 
