@@ -745,6 +745,36 @@ test('a click on empty space is called that, and is replayed without hitting wha
   assert.match(spec, /await page\.getByTestId\('add-samosa'\)\.click\(\);/);
 });
 
+test('narration around an expectation is context, not checks', () => {
+  const badge = el({ eid: 'p1:badge', tag: 'span', testid: 'cart-count', cls: 'badge', kinds: ['badge'], text: '1' });
+  const add = button({ eid: 'p1:add', testid: 'add-masala-chai', name: 'Add to cart' });
+  const r = scene([badge, add]);
+  r.wait(1000).click(add).settle(100);
+  // Two real dictations, as Wispr Flow delivered them.
+  r.wait(1000).say("Here, I want the cart to be updated. It's not updating. It's still showing 1, while I have multiple times added the Masala Chai.", { source: 'dictation' });
+  r.wait(500).say("Okay, I am clicking on the Add to Cart, and the cart is showing 1. Again, I am clicking on the Add to Cart in the Masala Chai, and it's showing a total of 2 items in the cart, so that is good.", { source: 'dictation' });
+  const a = analyze(r.build());
+  // One sentence states an expectation; the rest is what the speaker saw.
+  assert.equal(a.items[0].checks.length, 1);
+  assert.equal(check(a, 0).status, 'mismatch');
+  assert.equal(check(a, 0).verdict.seen, '"Cart count" badge stayed at 1');
+  // Pure narration is kept as a note that says what to do instead.
+  assert.equal(a.items[1].checks.length, 1);
+  assert.equal(check(a, 1).status, 'note');
+  assert.match(check(a, 1).verdict.seen, /description of what you did or saw - say what should be true/);
+  assert.equal(a.summary.mismatch, 1);
+});
+
+test('"this must be five" while pointing at a whole list is not guessed at', () => {
+  const list = el({ eid: 'p1:list', tag: 'ul', role: 'list', cls: 'cart-lines', text: 'Masala Chai ₹150 each 2 ₹300 Remove Filter Coffee ₹180 each 1 ₹180 Remove' });
+  const r = scene([list]);
+  r.wait(1000).say('This must be five.', { pointer: list, source: 'dictation' });
+  const c = verdictOf(r);
+  assert.equal(c.status, 'unverified');
+  assert.equal(c.verdict.expected, 'What you pointed at is 5');
+  assert.match(c.verdict.seen, /holds several values \(150, 2, 300, 180, …\), not one\. Point at the number itself, or name it: "the cart count should be 5"\./);
+});
+
 // ---------------------------------------------------------------------------
 // string comparison
 // ---------------------------------------------------------------------------

@@ -86,7 +86,7 @@ EXPECT reads plain sentences. There is no syntax to learn.
 
 Hinglish works too: "cart count do hona chahiye", "error aana chahiye, success nahi", "cart mein teen items hone chahiye".
 
-Say it the way it comes out. Speech arrives without commas, so "cart quantity must be three it's showing four" is read as "cart quantity is 3". What you saw is for EXPECT to report.
+Say it the way it comes out. Speech arrives without commas, so "cart quantity must be three it's showing four" is read as "cart quantity is 3". You can talk around it too: in "I want the cart to update. It's still showing 1, and I have added it twice", only the first sentence is checked. A sentence needs "should", "must", "expect" or "I want" to count as an expectation; the rest is what you did or saw, which is for EXPECT to report.
 
 A sentence EXPECT cannot turn into a check ("it should work", "the button should be red") is kept in the report as a note with the reason. It is never dropped and never guessed at.
 
@@ -176,11 +176,11 @@ A key left at its placeholder value counts as not set. The start screen shows th
 
 ```bash
 npm install          # development only: Playwright
-npm test             # 93 unit tests, about 6 seconds
+npm test             # 95 unit tests, about 6 seconds
 npm run test:e2e     # 18 browser tests in your installed Chrome, about 3 minutes
 ```
 
-- The parser is pinned by a table of 187 sentences, each reviewed by hand.
+- The parser is pinned by a table of 195 sentences, each reviewed by hand.
 - The evaluator, the X-ray, and the server and proxy (over real HTTP) have their own suites.
 - The browser tests drive the real studio and recorder: the guided demo and its re-run, dictation arriving as a paste, the proxy with cookies, the one-line snippet, and the Wispr Flow API path against a stand-in server with Chrome's fake microphone.
 - The exported Playwright test is itself run: it must fail on the shop's buggy build, naming each mismatched sentence, and pass on the fixed build.

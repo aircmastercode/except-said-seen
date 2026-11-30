@@ -282,6 +282,14 @@ function evalTextOn(e, S, r, d) {
     if (isFormControl(d)) actual = pickNumber(shown, e);
     else {
       const a = associatedNumber(d, S.scene);
+      // "This must be five" while the pointer is over a whole list or panel: there is no one
+      // number to compare, and picking one would be a guess.
+      if (r && (r.via === 'pointer' || r.via === 'last') && a.value == null && a.many && a.many.length > 1 && !isInteractive(d)) {
+        const what = r.via === 'pointer' ? 'What you pointed at' : 'What you last used';
+        return verdict('unverified', `${what} ${numberPhrase(e)}`,
+          `${what} holds several values (${a.many.slice(0, 4).map((n) => formatNumber(n)).join(', ')}${a.many.length > 4 ? ', …' : ''}), not one. Point at the number itself, or name it: "the cart count should be ${formatNumber(e.value)}".`,
+          { reason: 'ambiguous-pointer', element: evidenceOf(d) });
+      }
       valueEl = a.el;
       via = a.via;
       actual = a.value !== null && a.value !== undefined ? a.value : pickNumber(shownText(a.el), e);

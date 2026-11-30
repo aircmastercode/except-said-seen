@@ -80,7 +80,7 @@ function foldAmounts(s) {
 function splitSentences(s) {
   return s
     .split(/(?<=[a-z0-9"')])\.\s+(?=[a-z"'])|;|\n+/)
-    .map((x) => x.replace(/[.\s]+$/, '').trim())
+    .map((x) => x.replace(/[.\s]+$/, '').replace(/(?:[, ]+(?:and|but|or|so|then|also|plus|because))+$/, '').trim())
     .filter(Boolean);
 }
 
@@ -91,6 +91,11 @@ function splitSentences(s) {
 const MODAL_RX = /\b(?:should|must|shall|gotta|will|would|(?:is|are|was|were|am) (?:supposed|meant|expected|going|required|intended|designed) to|(?:has|have|had|needs|need|needed|ought|got) to)\b/;
 
 const hasModal = (s) => MODAL_RX.test(s);
+
+// A sentence states an expectation when it says so: "should", "must", "expect", "I want", "make sure".
+const STATES_EXPECTATION = /\b(?:should|must|shall|ought to|gotta|(?:is|are|was|were|am) (?:supposed|meant|expected|required|intended|designed) to|(?:has|have|needs|need|needed|got) to|expect\w*|make sure|ensure|verify|assert|(?:i|we) (?:\w+ ){0,2}?(?:want|wanted|need|needed|would like|hope|hoped|wish|wished))\b/;
+// Talking about what one is doing or has just seen: "I am clicking ...", "checking if ...", "so that is good".
+const NARRATION = /\b(?:i|we) (?:am|was|were|have|had|will|did|just) (?:\w+ ){0,2}?(?:\w+ing|clicked|pressed|added|opened|tried|checked|gone|done|click|press|add|open|try|check|go)\b|\b(?:i|we) (?:clicked|pressed|added|opened|tried|checked|went)\b|\bchecking (?:if|whether)\b|\b(?:so|and) (?:that|this|it) is (?:good|fine|okay|ok|correct|right|working|great)\b/;
 
 const LEADINS = [
   /^(?:and|so|then|also|now|ok|okay|alright|well|see|look|here|next|again|yes|yeah|yep|hey|right|finally|first|firstly|secondly|lastly|after that|after this|at this point|by now|right now|and then|and now|and also|at this stage|in this case|this time|once again|plus)\b[, ]*/,
@@ -174,6 +179,9 @@ function canonicalize(input) {
   });
   // "should be 1 quantity": a measure word after the number adds nothing.
   s = s.replace(new RegExp(`\\b(should (?:not )?(?:only |just |exactly )?(?:be|show|say|display|read) ${NUM}) ${MEASURE}$`), '$1');
+
+  // "total cart items should be 3", "number of cart items should be 3": a total of things is their count.
+  s = s.replace(/^(?:the )?(?:total (?:number of |count of |no of )?|number of |count of )(.+?) (?:items|products|things|entries|results|rows) should\b/, '$1 count should');
 
   if (/\bshould\b/.test(s)) return { s, mood };
 
@@ -1153,6 +1161,7 @@ function splitNotTail(sentence) {
   return { main: m[1].trim(), tail };
 }
 
+const DOING = /^(?:(?:okay|ok|so|now|again|then|here|and) )*(?:i|we) (?:am|was|were|have|had|will|did|just|clicked|pressed|added|opened|tried|checked|went)\b/;
 const INDICATIVE_VERB = new RegExp(`\\b(?:is|are|was|were|does|did|has|have|${Object.keys(THIRD_PERSON).join('|')})\\b`);
 
 /**
@@ -1180,7 +1189,10 @@ function splitConjunctions(sentence) {
     } else if (clauses.length && lookupState(stripTrailing(p.replace(/^(?:not|never|no longer) /, '')))) {
       clauses.push({ text: p, inherit: true, bare: true });
     } else if (anyModal && !clauses.length) {
-      if (INDICATIVE_VERB.test(p)) clauses.push({ text: p, observation: true });
+      // "I am clicking add to cart twice and the cart count should be two": the first half is
+      // what the speaker is doing, not part of the subject.
+      if (DOING.test(p)) clauses.push({ text: p, observation: true, narration: true });
+      else if (INDICATIVE_VERB.test(p)) clauses.push({ text: p, observation: true });
       else pendingSubject.push(p);
     } else {
       clauses.push({ text: p });
@@ -1277,6 +1289,7 @@ function parseSentence(sentenceIn, env) {
 
     // "the cart shows 1, it should be 2": the first half is what was seen. Keep its subject
     // for the pronoun in the second half and do not treat it as an expectation.
+    if (cl.narration) continue;
     if (cl.observation) {
       const next = clauses[i + 1];
       const nextSubj = next ? subjectOf(next.text) : null;
@@ -1416,9 +1429,21 @@ export function parseUtterance(raw) {
   text = foldAmounts(wordsToNumbers(text));
 
   const env = { quotes };
-  const expectations = [];
-  for (const sentence of splitSentences(text)) {
-    for (const e of parseSentence(sentence, env)) expectations.push(e);
+  const parts = splitSentences(text).map((sentence) => ({ sentence, stated: STATES_EXPECTATION.test(sentence), found: parseSentence(sentence, env) }));
+  let expectations = [];
+  if (parts.some((p) => p.stated && p.found.some((e) => e.kind !== 'note'))) {
+    // People talk while they test: "I want the cart to update. It is still showing 1, and I have
+    // added it twice." Only the sentence that states an expectation is checked. The rest is what
+    // the speaker did or saw, which is EXPECT's job to record, not to judge.
+    for (const p of parts) {
+      const modal = p.found.some((e) => e.kind !== 'note' && e.mood === 'modal');
+      if (p.stated) expectations.push(...p.found.filter((e) => e.kind === 'note' || !modal || e.mood !== 'indicative'));
+      else expectations.push(...p.found.filter((e) => e.kind !== 'note' && e.mood === 'elliptical' && !NARRATION.test(p.sentence)));
+    }
+  } else if (NARRATION.test(text)) {
+    expectations = [{ kind: 'note', text: original, why: 'sounds like a description of what you did or saw - say what should be true, for example "the cart count should be 2"', mood: 'elliptical' }];
+  } else {
+    for (const p of parts) expectations.push(...p.found);
   }
 
   // If one sentence produced both checks and "could not parse" fragments, the fragments are noise.

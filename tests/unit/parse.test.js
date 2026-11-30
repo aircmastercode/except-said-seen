@@ -196,6 +196,15 @@ const TABLE = [
   ["the total should go down it stayed the same", "change decrease @total"],
   ["the heading should say it is working", "text contains \"it is working\" @heading"],
   ["the message should say sorry it is closed", "text contains \"sorry it is closed\" [toast]"],
+  // People narrate while they test. Only what states an expectation is checked. From a real session with Wispr Flow.
+  ["Here, I want the cart to be updated. It's not updating. It's still showing 1, while I have multiple times added the Masala Chai.", "change changed @cart"],
+  ["Okay, checking if this is working or not.", "note"],
+  ["Okay, I am clicking on the Add to Cart, and the cart is showing 1. Again, I am clicking on the Add to Cart in the Masala Chai, and it's showing a total of 2 items in the cart, so that is good.", "note"],
+  ["Total cart items must be 3 and", "text eq 3 @cart count"],
+  ["I am clicking add to cart twice and the cart count should be two", "text eq 2 @cart count"],
+  ["I added masala chai two times. The cart count should be two. It is showing one.", "text eq 2 @cart count"],
+  ["The cart count should be 2. No console errors.", "text eq 2 @cart count + console none"],
+  ["The cart count is 2. The total is 300.", "text eq 2 @cart count + text eq 300 @total"],
 ];
 
 test(`parser reads ${TABLE.length} phrasings as intended`, () => {
