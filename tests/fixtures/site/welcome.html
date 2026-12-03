@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Welcome - Ledger</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 40px; color: #1c2430; }
+  .btn { padding: 8px 14px; border-radius: 6px; border: 1px solid #888; background: #fff; font: inherit; }
+</style>
+</head>
+<body>
+  <h1>Welcome back, Asha</h1>
+  <p class="summary">You have <b id="unread">3</b> unread notifications.</p>
+  <p><a href="admin.html">Go to users</a></p>
+  <button type="button" class="btn" id="logout">Sign out</button>
+  <script>
+    document.getElementById('logout').addEventListener('click', () => { location.href = 'login.html'; });
+  </script>
+</body>
+</html>

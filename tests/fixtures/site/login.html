@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sign in - Ledger</title>
+<!-- Fixture app: a framework-style form with utility classes, no test ids. Validation, an
+     error banner, a rejected and an accepted sign-in, and a redirect. -->
+<style>
+  body { font-family: system-ui, sans-serif; background: #f4f5f7; color: #1c2430; }
+  .container { max-width: 420px; margin: 60px auto; }
+  .card { background: #fff; border: 1px solid #ddd; border-radius: 10px; padding: 24px; }
+  .form-group { margin-bottom: 14px; display: grid; gap: 4px; }
+  .form-control { padding: 8px; border: 1px solid #bbb; border-radius: 6px; font: inherit; }
+  .form-control.is-invalid { border-color: #c00; }
+  .field-error { color: #c00; font-size: 13px; }
+  .alert { padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; }
+  .alert-danger { background: #fde8e8; color: #8a1c1c; }
+  .btn { padding: 8px 14px; border-radius: 6px; border: 1px solid #888; background: #fff; font: inherit; cursor: pointer; }
+  .btn-primary { background: #1f5eff; color: #fff; border-color: #1f5eff; }
+  .btn:disabled { opacity: 0.5; cursor: default; }
+  .btn-link { border: 0; color: #1f5eff; padding: 0; justify-self: start; }
+  .text-muted { color: #777; font-size: 13px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="card auth-card">
+    <h2 class="card-title">Sign in to Ledger</h2>
+    <div class="alert alert-danger" id="login-error" hidden></div>
+    <form id="login-form" novalidate>
+      <div class="form-group">
+        <label for="email">Email address</label>
+        <input type="email" class="form-control" id="email" name="email" placeholder="you@example.com" autocomplete="username">
+        <span class="field-error" id="email-error" hidden></span>
+      </div>
+      <div class="form-group">
+        <label for="password">Password</label>
+        <input type="password" class="form-control" id="password" name="password" autocomplete="current-password">
+        <button type="button" class="btn btn-link" id="toggle-password" aria-pressed="false">Show password</button>
+      </div>
+      <div class="form-check">
+        <input type="checkbox" class="form-check-input" id="remember" name="remember">
+        <label class="form-check-label" for="remember">Remember me</label>
+      </div>
+      <p class="text-muted" id="attempts" hidden></p>
+      <button type="submit" class="btn btn-primary" id="submit" disabled>Sign in</button>
+    </form>
+    <p class="links"><a href="reset.html">Forgot password?</a> · <a href="signup.html">Create account</a></p>
+    <p class="hint text-muted">Demo account: asha@ledger.test / chai1234</p>
+  </div>
+</div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  let attempts = 3;
+  const refresh = () => { $('submit').disabled = !($('email').value.trim() && $('password').value); };
+  $('email').addEventListener('input', () => {
+    refresh();
+    $('email-error').hidden = true;
+    $('email').classList.remove('is-invalid');
+    $('email').removeAttribute('aria-invalid');
+  });
+  $('password').addEventListener('input', refresh);
+  $('email').addEventListener('blur', () => {
+    const v = $('email').value.trim();
+    const bad = v !== '' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v);
+    $('email-error').textContent = bad ? 'Enter a valid email address' : '';
+    $('email-error').hidden = !bad;
+    $('email').classList.toggle('is-invalid', bad);
+    if (bad) $('email').setAttribute('aria-invalid', 'true'); else $('email').removeAttribute('aria-invalid');
+  });
+  $('toggle-password').addEventListener('click', (e) => {
+    const show = $('password').type === 'password';
+    $('password').type = show ? 'text' : 'password';
+    e.currentTarget.textContent = show ? 'Hide password' : 'Show password';
+    e.currentTarget.setAttribute('aria-pressed', String(show));
+  });
+  $('login-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('submit').disabled = true;
+    const res = await fetch('api/login', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email: $('email').value.trim(), password: $('password').value })
+    });
+    if (res.ok) { location.href = 'welcome.html'; return; }
+    attempts -= 1;
+    const body = await res.json();
+    $('login-error').textContent = body.error;
+    $('login-error').hidden = false;
+    $('attempts').textContent = attempts + ' attempts left';
+    $('attempts').hidden = false;
+    $('password').value = '';
+    refresh();
+  });
+</script>
+</body>
+</html>

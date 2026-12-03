@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tasks</title>
+<!-- Fixture app: a list that is rebuilt on every change, located by data-test attributes and
+     aria-labels. Counts, filters with aria-pressed, an empty state and a sort order. -->
+<style>
+  body { font-family: system-ui, sans-serif; background: #f6f6f6; color: #222; }
+  .todoapp { max-width: 520px; margin: 40px auto; background: #fff; padding: 20px; border: 1px solid #ddd; border-radius: 10px; }
+  form { display: flex; gap: 8px; align-items: center; }
+  #new-task { flex: 1; padding: 8px; font: inherit; }
+  .todo-list { list-style: none; padding: 0; }
+  .todo { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid #eee; }
+  .todo.completed .title { text-decoration: line-through; color: #999; }
+  .todo .title { flex: 1; }
+  .controls { display: flex; gap: 8px; align-items: center; margin: 12px 0; }
+  button[aria-pressed="true"] { font-weight: 700; }
+  footer { display: flex; justify-content: space-between; align-items: center; }
+  [role="alert"] { color: #b00020; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<section class="todoapp">
+  <h1>Tasks</h1>
+  <form id="new-task-form">
+    <input id="new-task" data-test="new-task" placeholder="What needs doing?" maxlength="40" aria-label="New task" autocomplete="off">
+    <span class="counter" data-test="char-count">0/40</span>
+    <button type="submit" data-test="add-task">Add</button>
+  </form>
+  <p role="alert" data-test="form-error" hidden></p>
+  <div class="controls">
+    <button type="button" data-test="filter-all" aria-pressed="true">All</button>
+    <button type="button" data-test="filter-active" aria-pressed="false">Active</button>
+    <button type="button" data-test="filter-completed" aria-pressed="false">Completed</button>
+    <label>Sort <select data-test="sort"><option value="added">Newest first</option><option value="az">A to Z</option></select></label>
+  </div>
+  <ul class="todo-list" data-test="task-list" aria-label="Task list"></ul>
+  <p class="empty" data-test="empty" hidden>Nothing here yet.</p>
+  <footer>
+    <span data-test="items-left"></span>
+    <button type="button" data-test="clear-completed">Clear completed</button>
+  </footer>
+</section>
+<script>
+  const q = (name) => document.querySelector('[data-test="' + name + '"]');
+  let seq = 3;
+  let tasks = [
+    { id: 1, title: 'Buy milk', done: true },
+    { id: 2, title: 'Call plumber', done: false },
+    { id: 3, title: 'Write report', done: false }
+  ];
+  const view = { filter: 'all', sort: 'added' };
+
+  function render() {
+    let list = tasks.filter((t) => view.filter === 'all' || (view.filter === 'active') === !t.done);
+    list = [...list].sort((a, b) => (view.sort === 'az' ? a.title.localeCompare(b.title) : b.id - a.id));
+    q('task-list').replaceChildren(...list.map((t) => {
+      const li = document.createElement('li');
+      li.className = 'todo' + (t.done ? ' completed' : '');
+      li.dataset.test = 'task';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = t.done;
+      box.setAttribute('aria-label', 'Mark ' + t.title + ' as done');
+      box.addEventListener('change', () => { t.done = box.checked; render(); });
+      const title = document.createElement('span');
+      title.className = 'title';
+      title.textContent = t.title;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'destroy';
+      del.textContent = '×';
+      del.setAttribute('aria-label', 'Delete ' + t.title);
+      del.addEventListener('click', () => { tasks = tasks.filter((x) => x !== t); render(); });
+      li.append(box, title, del);
+      return li;
+    }));
+    q('empty').hidden = list.length > 0;
+    q('form-error').hidden = true;
+    const left = tasks.filter((t) => !t.done).length;
+    q('items-left').innerHTML = '<strong>' + left + '</strong> ' + (left === 1 ? 'item' : 'items') + ' left';
+    q('clear-completed').hidden = !tasks.some((t) => t.done);
+    for (const name of ['all', 'active', 'completed']) q('filter-' + name).setAttribute('aria-pressed', String(view.filter === name));
+  }
+
+  q('new-task').addEventListener('input', (e) => {
+    q('char-count').textContent = e.target.value.length + '/40';
+    q('form-error').hidden = true;
+  });
+  document.getElementById('new-task-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const title = q('new-task').value.trim();
+    if (!title) {
+      q('form-error').textContent = 'Task cannot be empty';
+      q('form-error').hidden = false;
+      return;
+    }
+    tasks.push({ id: ++seq, title, done: false });
+    q('new-task').value = '';
+    q('char-count').textContent = '0/40';
+    render();
+  });
+  for (const name of ['all', 'active', 'completed']) q('filter-' + name).addEventListener('click', () => { view.filter = name; render(); });
+  q('sort').addEventListener('change', (e) => { view.sort = e.target.value; render(); });
+  q('clear-completed').addEventListener('click', () => { tasks = tasks.filter((t) => !t.done); render(); });
+  render();
+</script>
+</body>
+</html>

@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings - Ledger</title>
+<!-- Fixture app: every kind of form control (text, readonly, textarea, select, radios, range,
+     switches, a disabled checkbox), a save that can be rejected, and a div-based modal. -->
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #1c2430; }
+  main { max-width: 640px; margin: 24px auto; padding: 0 20px 80px; }
+  fieldset { border: 1px solid #ddd; border-radius: 8px; margin: 0 0 16px; padding: 12px 16px; display: grid; gap: 6px; }
+  input:not([type]), input[type="text"], textarea, select { padding: 6px 8px; font: inherit; border: 1px solid #bbb; border-radius: 6px; }
+  .error { color: #b00020; font-size: 13px; }
+  .chip { background: #fff3cd; border: 1px solid #e0c36a; border-radius: 999px; padding: 2px 10px; font-size: 13px; }
+  .danger { color: #b00020; border-color: #b00020; }
+  .actions { display: flex; gap: 10px; }
+  #delete-dialog { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); display: grid; place-items: center; }
+  #delete-dialog .box { background: #fff; padding: 20px; border-radius: 10px; display: grid; gap: 8px; width: 340px; }
+  #toast { position: fixed; right: 16px; bottom: 16px; background: #123; color: #fff; padding: 10px 14px; border-radius: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Settings</h1>
+  <span class="chip" id="dirty" hidden>Unsaved changes</span>
+  <form id="settings" novalidate>
+    <fieldset>
+      <legend>Profile</legend>
+      <label for="display-name">Display name</label>
+      <input id="display-name" name="displayName" required value="Asha Rao">
+      <span class="error" id="display-name-error" hidden></span>
+      <label for="account-email">Email</label>
+      <input id="account-email" name="email" readonly value="asha@ledger.test">
+      <label for="bio">Bio</label>
+      <textarea id="bio" name="bio" maxlength="120" rows="2">Chai first.</textarea>
+      <span id="bio-count">11/120</span>
+    </fieldset>
+    <fieldset>
+      <legend>Preferences</legend>
+      <label for="language">Language</label>
+      <select id="language" name="language"><option>English</option><option>Hindi</option><option>Tamil</option></select>
+      <div role="radiogroup" aria-label="Theme">
+        <label><input type="radio" name="theme" value="light" checked> Light</label>
+        <label><input type="radio" name="theme" value="dark"> Dark</label>
+        <label><input type="radio" name="theme" value="system"> System</label>
+      </div>
+      <label for="volume">Volume</label>
+      <input type="range" id="volume" name="volume" min="0" max="100" step="10" value="60">
+      <output id="volume-out" for="volume">60</output>
+    </fieldset>
+    <fieldset>
+      <legend>Notifications</legend>
+      <label><input type="checkbox" role="switch" id="notify-email" checked> Email notifications</label>
+      <label><input type="checkbox" role="switch" id="notify-sms"> SMS notifications</label>
+      <label><input type="checkbox" id="newsletter" disabled> Weekly newsletter (coming soon)</label>
+    </fieldset>
+    <section aria-label="Plan">
+      <h2>Plan</h2>
+      <p>Current plan: <strong id="plan-name">Pro</strong></p>
+      <p>Price: <span id="plan-price">₹499/month</span></p>
+      <p>Renews on <time id="renewal" datetime="2027-01-12">12 Jan 2027</time></p>
+      <a href="billing.html" id="manage-billing">Manage billing</a>
+    </section>
+    <div class="actions">
+      <button type="submit" id="save" disabled>Save changes</button>
+      <button type="button" id="reset">Reset</button>
+      <button type="button" class="danger" id="delete-account">Delete account</button>
+    </div>
+  </form>
+  <p id="last-saved">Last saved: never</p>
+</main>
+<div role="dialog" aria-modal="true" aria-labelledby="del-title" id="delete-dialog" hidden>
+  <div class="box">
+    <h2 id="del-title">Delete your account?</h2>
+    <p>This cannot be undone.</p>
+    <label for="confirm-text">Type DELETE to confirm</label>
+    <input id="confirm-text" autocomplete="off">
+    <button type="button" id="confirm-delete" class="danger" disabled>Delete forever</button>
+    <button type="button" id="cancel-delete">Cancel</button>
+  </div>
+</div>
+<div id="toast" role="status" hidden></div>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const form = $('settings');
+  const dirty = (on) => { $('dirty').hidden = !on; $('save').disabled = !on; };
+  form.addEventListener('input', () => {
+    dirty(true);
+    $('bio-count').textContent = $('bio').value.length + '/120';
+    $('volume-out').textContent = $('volume').value;
+  });
+  form.addEventListener('change', () => dirty(true));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const res = await fetch('api/settings', {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ displayName: $('display-name').value.trim(), language: $('language').value })
+    });
+    const body = await res.json();
+    const bad = !res.ok;
+    $('display-name-error').textContent = bad ? body.error : '';
+    $('display-name-error').hidden = !bad;
+    if (bad) { $('display-name').setAttribute('aria-invalid', 'true'); return; }
+    $('display-name').removeAttribute('aria-invalid');
+    dirty(false);
+    $('last-saved').textContent = 'Last saved: just now';
+    $('toast').textContent = 'Settings saved';
+    $('toast').hidden = false;
+    setTimeout(() => { $('toast').hidden = true; }, 6000);
+  });
+  $('reset').addEventListener('click', () => { form.reset(); dirty(false); $('volume-out').textContent = $('volume').value; });
+  $('delete-account').addEventListener('click', () => { $('delete-dialog').hidden = false; $('confirm-text').focus(); });
+  $('cancel-delete').addEventListener('click', () => { $('delete-dialog').hidden = true; $('confirm-text').value = ''; $('confirm-delete').disabled = true; });
+  $('confirm-text').addEventListener('input', (e) => { $('confirm-delete').disabled = e.target.value !== 'DELETE'; });
+</script>
+</body>
+</html>

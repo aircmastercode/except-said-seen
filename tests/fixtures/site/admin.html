@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Users - Ledger Admin</title>
+<!-- Fixture app: semantic HTML with ARIA and a few data-testid attributes. A data table with
+     paging, sorting, filters, tabs, a switch, a native <dialog> and a toast. -->
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; color: #1c2430; }
+  header { display: flex; gap: 16px; align-items: center; padding: 10px 20px; border-bottom: 1px solid #ddd; }
+  nav a { margin-right: 12px; }
+  main { padding: 20px; max-width: 1100px; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  .stat { border: 1px solid #ddd; border-radius: 8px; padding: 12px; }
+  .stat .value { font-size: 22px; font-weight: 700; display: block; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid #eee; padding: 8px; text-align: left; }
+  .badge { padding: 2px 8px; border-radius: 999px; background: #eef; font-size: 12px; }
+  .toast { position: fixed; right: 16px; bottom: 16px; background: #123; color: #fff; padding: 10px 14px; border-radius: 8px; }
+  .toast.error { background: #a11; }
+  [hidden] { display: none !important; }
+  .toolbar, .pager { display: flex; gap: 10px; align-items: center; margin: 12px 0; }
+  [role="menu"] { position: absolute; right: 20px; top: 44px; background: #fff; border: 1px solid #ccc; list-style: none; padding: 6px 12px; margin: 0; }
+</style>
+</head>
+<body>
+<header>
+  <strong class="logo">Ledger</strong>
+  <nav aria-label="Main">
+    <a href="admin.html" aria-current="page">Users</a>
+    <a href="settings.html">Settings</a>
+    <a href="tasks.html">Tasks</a>
+  </nav>
+  <span style="flex:1"></span>
+  <button type="button" class="bell" aria-label="Notifications">&#128276; <span class="badge" data-testid="notification-count">3</span></button>
+  <button type="button" id="user-menu" aria-haspopup="menu" aria-expanded="false">Asha Rao</button>
+  <ul role="menu" id="user-menu-list" aria-label="Account" hidden>
+    <li role="menuitem">Profile</li>
+    <li role="menuitem">Sign out</li>
+  </ul>
+</header>
+<main>
+  <h1>Users</h1>
+  <section class="stats" aria-label="Summary">
+    <div class="stat"><span class="label">Total users</span><span class="value" data-testid="total-users">12</span></div>
+    <div class="stat"><span class="label">Active today</span><span class="value" data-testid="active-today">7</span></div>
+    <div class="stat"><span class="label">Revenue</span><span class="value" data-testid="revenue">₹12,450.50</span></div>
+    <div class="stat"><span class="label">Conversion</span><span class="value" data-testid="conversion">3.2%</span></div>
+  </section>
+  <div role="tablist" aria-label="Filter by status">
+    <button type="button" role="tab" aria-selected="true" id="tab-all">All</button>
+    <button type="button" role="tab" aria-selected="false" id="tab-active">Active</button>
+    <button type="button" role="tab" aria-selected="false" id="tab-suspended">Suspended</button>
+  </div>
+  <div class="toolbar">
+    <input type="search" id="search" placeholder="Search users" aria-label="Search users">
+    <label for="role-filter">Role</label>
+    <select id="role-filter">
+      <option value="">All roles</option>
+      <option>Admin</option>
+      <option>Editor</option>
+      <option>Viewer</option>
+    </select>
+    <button type="button" role="switch" aria-checked="false" id="show-inactive">Show inactive</button>
+    <button type="button" id="add-user">Add user</button>
+    <button type="button" id="export" disabled>Export CSV</button>
+  </div>
+  <table aria-label="Users">
+    <thead>
+      <tr>
+        <th scope="col" aria-sort="ascending" id="col-name"><button type="button" id="sort-name">Name</button></th>
+        <th scope="col">Email</th>
+        <th scope="col">Role</th>
+        <th scope="col">Status</th>
+        <th scope="col">Actions</th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <p id="empty" hidden>No users match your filters.</p>
+  <div class="pager">
+    <span id="range" data-testid="range">Showing 1–5 of 12</span>
+    <button type="button" id="prev" disabled>Previous</button>
+    <span id="page" data-testid="page-indicator">Page 1 of 3</span>
+    <button type="button" id="next">Next</button>
+  </div>
+  <details id="advanced">
+    <summary>Advanced filters</summary>
+    <label><input type="checkbox" id="only-admins"> Only admins</label>
+  </details>
+</main>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title">Delete user?</h2>
+  <p id="confirm-text"></p>
+  <button type="button" id="confirm-cancel">Cancel</button>
+  <button type="button" id="confirm-delete">Delete</button>
+</dialog>
+<div class="toast" role="status" id="toast" hidden></div>
+<script>
+  const users = [
+    [1, 'Asha Rao', 'asha@ledger.test', 'Admin', 'Active'],
+    [2, 'Bilal Khan', 'bilal@ledger.test', 'Editor', 'Active'],
+    [3, 'Chitra Iyer', 'chitra@ledger.test', 'Viewer', 'Suspended'],
+    [4, 'Dev Patel', 'dev@ledger.test', 'Editor', 'Active'],
+    [5, 'Esha Gupta', 'esha@ledger.test', 'Viewer', 'Invited'],
+    [6, 'Farhan Ali', 'farhan@ledger.test', 'Admin', 'Active'],
+    [7, 'Gita Nair', 'gita@ledger.test', 'Viewer', 'Active'],
+    [8, 'Hari Menon', 'hari@ledger.test', 'Editor', 'Suspended'],
+    [9, 'Isha Roy', 'isha@ledger.test', 'Viewer', 'Active'],
+    [10, 'Jai Singh', 'jai@ledger.test', 'Editor', 'Active'],
+    [11, 'Kavya Das', 'kavya@ledger.test', 'Viewer', 'Invited'],
+    [12, 'Lalit Jain', 'lalit@ledger.test', 'Admin', 'Active']
+  ].map(([id, name, email, role, status]) => ({ id, name, email, role, status }));
+  const state = { page: 1, size: 5, q: '', role: '', tab: 'all', dir: 1, pending: null };
+  const $ = (id) => document.getElementById(id);
+
+  function visible() {
+    let list = users.filter((u) => u.name.toLowerCase().includes(state.q.toLowerCase()));
+    if (state.role) list = list.filter((u) => u.role === state.role);
+    if (state.tab !== 'all') list = list.filter((u) => u.status.toLowerCase() === state.tab);
+    return list.sort((a, b) => a.name.localeCompare(b.name) * state.dir);
+  }
+
+  function render() {
+    const list = visible();
+    const pages = Math.max(1, Math.ceil(list.length / state.size));
+    state.page = Math.min(state.page, pages);
+    const start = (state.page - 1) * state.size;
+    const shown = list.slice(start, start + state.size);
+    $('rows').replaceChildren(...shown.map((u) => {
+      const tr = document.createElement('tr');
+      tr.dataset.testid = 'user-row';
+      tr.innerHTML = '<td class="name"></td><td class="email"></td><td class="role"></td><td><span class="badge status"></span></td>' +
+        '<td><button type="button" class="edit">Edit</button> <button type="button" class="delete">Delete</button></td>';
+      tr.querySelector('.name').textContent = u.name;
+      tr.querySelector('.email').textContent = u.email;
+      tr.querySelector('.role').textContent = u.role;
+      tr.querySelector('.status').textContent = u.status;
+      tr.querySelector('.edit').setAttribute('aria-label', 'Edit ' + u.name);
+      tr.querySelector('.delete').setAttribute('aria-label', 'Delete ' + u.name);
+      tr.querySelector('.delete').addEventListener('click', () => askDelete(u));
+      return tr;
+    }));
+    $('empty').hidden = list.length > 0;
+    $('range').textContent = list.length ? 'Showing ' + (start + 1) + '–' + (start + shown.length) + ' of ' + list.length : 'Showing 0 of 0';
+    $('page').textContent = 'Page ' + state.page + ' of ' + pages;
+    $('prev').disabled = state.page <= 1;
+    $('next').disabled = state.page >= pages;
+    $('total-users-value').textContent = String(users.length);
+    $('col-name').setAttribute('aria-sort', state.dir === 1 ? 'ascending' : 'descending');
+  }
+  document.querySelector('[data-testid="total-users"]').id = 'total-users-value';
+
+  function toast(text, kind) {
+    const t = $('toast');
+    t.textContent = text;
+    t.className = 'toast' + (kind === 'error' ? ' error' : '');
+    t.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    t.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => { t.hidden = true; }, 6000);
+  }
+
+  function askDelete(u) {
+    state.pending = u;
+    $('confirm-text').textContent = 'Delete ' + u.name + '? This cannot be undone.';
+    $('confirm').showModal();
+  }
+  $('confirm-cancel').addEventListener('click', () => $('confirm').close());
+  $('confirm-delete').addEventListener('click', async () => {
+    const u = state.pending;
+    $('confirm').close();
+    const res = await fetch('api/users/' + u.id, { method: 'DELETE' });
+    if (!res.ok) { toast('Could not delete user', 'error'); return; }
+    users.splice(users.indexOf(u), 1);
+    render();
+    toast('User deleted');
+  });
+
+  $('next').addEventListener('click', () => { state.page += 1; render(); });
+  $('prev').addEventListener('click', () => { state.page -= 1; render(); });
+  $('search').addEventListener('input', (e) => { state.q = e.target.value; state.page = 1; render(); });
+  $('role-filter').addEventListener('change', (e) => { state.role = e.target.value; state.page = 1; render(); });
+  $('sort-name').addEventListener('click', () => { state.dir = -state.dir; render(); });
+  for (const tab of document.querySelectorAll('[role="tab"]')) {
+    tab.addEventListener('click', () => {
+      for (const t of document.querySelectorAll('[role="tab"]')) t.setAttribute('aria-selected', String(t === tab));
+      state.tab = tab.id.replace('tab-', '');
+      state.page = 1;
+      render();
+    });
+  }
+  $('show-inactive').addEventListener('click', (e) => {
+    const on = e.currentTarget.getAttribute('aria-checked') !== 'true';
+    e.currentTarget.setAttribute('aria-checked', String(on));
+  });
+  $('user-menu').addEventListener('click', (e) => {
+    const open = $('user-menu-list').hidden;
+    $('user-menu-list').hidden = !open;
+    e.currentTarget.setAttribute('aria-expanded', String(open));
+  });
+  render();
+</script>
+</body>
+</html>
