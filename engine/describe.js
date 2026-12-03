@@ -125,6 +125,8 @@ export function sameThing(a, b) {
 /** What the element currently shows: its value for form controls, its text otherwise. */
 export function shownText(d) {
   if (!d) return '';
+  // A dropdown shows the label of what is chosen ("All roles"), whatever value it submits.
+  if (d.tag === 'select') return squash(d.text || '') || String(d.value ?? '');
   if (isFormControl(d) && d.value !== undefined && d.value !== null) return String(d.value);
   return squash(d.text || '');
 }

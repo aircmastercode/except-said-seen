@@ -33,7 +33,7 @@ const TABLE = [
   ["cart count should not be 1", "text ne 1 @cart count"],
   ["the heading should say Welcome back", "text contains \"Welcome back\" @heading"],
   ["The button should say \"Pay now\"", "text contains \"Pay now\" @button"],
-  ["the button text should be Pay now", "text equals \"Pay now\" @button text"],
+  ["the button text should be Pay now", "text equals \"Pay now\" @button"],
   ["the button should say sign in", "text contains \"sign in\" @button"],
   ["the email field should be empty", "state empty @email field"],
   ["the name field should contain Tanush", "text contains \"Tanush\" @name field"],
@@ -50,13 +50,13 @@ const TABLE = [
   ["it should stop me from paying", "state disabled @pay"],
   ["the email field should be required", "state required @email field"],
   ["the password field should be focused", "state focused @password field"],
-  ["the toggle should be on", "state checked @toggle"],
+  ["the toggle should be on", "state on @toggle"],
   ["both buttons should be disabled", "state disabled @buttons (all)"],
   ["the button should be visible and enabled", "exists present @button + state enabled @button"],
   ["the button should be visible and not disabled", "exists present @button + state enabled @button"],
   ["name and email should be empty", "state empty @name and email"],
-  ["the dropdown should be open", "exists present @dropdown"],
-  ["the modal should close", "exists gone [dialog]"],
+  ["the dropdown should be open", "state open @dropdown"],
+  ["the modal should close", "state closed [dialog]"],
   ["the spinner should go away", "exists gone [spinner]"],
   ["the dialog should be visible", "exists present [dialog]"],
   ["the login button should be hidden", "exists gone @login button"],
@@ -147,7 +147,8 @@ const TABLE = [
   ["the order should go through", "outcome success"],
   ["the form should not submit", "outcome failure"],
   ["the order should not be placed", "outcome failure"],
-  ["it should work", "note"],
+  ["it should work", "outcome success"],
+  ["it should look good", "note"],
   ["the button should be red", "note"],
   ["why is the cart showing one", "note"],
   ["um so basically the cart count should like be 2 you know", "text eq 2 @cart count"],
@@ -238,9 +239,11 @@ test('nothing said, or noise, produces nothing to check', () => {
 });
 
 test('a sentence that cannot be checked is kept as a note with a reason, never dropped', () => {
-  const vague = parseUtterance('it should work').expectations[0];
+  const vague = parseUtterance('it should look good').expectations[0];
   assert.equal(vague.kind, 'note');
   assert.match(vague.why, /too vague/);
+  // "It should work" is not vague: it says the action succeeds, which the page and the network show.
+  assert.equal(parseUtterance('it should work').expectations[0].kind, 'outcome');
   const visual = parseUtterance('the button should be red').expectations[0];
   assert.match(visual.why, /colours or styling/);
   const question = parseUtterance('why is the cart showing one').expectations[0];

@@ -4,22 +4,33 @@
 // States an element can be expected to be in.  phrase -> canonical state
 // ---------------------------------------------------------------------------
 const STATE_PHRASES = {
-  disabled: ['disabled', 'disable', 'greyed out', 'grayed out', 'greyed', 'grayed', 'inactive', 'unclickable',
+  disabled: ['disabled', 'disable', 'greyed out', 'grayed out', 'greyed', 'grayed', 'unclickable', 'not clickable',
     'non clickable', 'locked', 'blocked', 'deactivated', 'unavailable', 'frozen', 'dimmed', 'faded'],
-  enabled: ['enabled', 'enable', 'clickable', 'active', 'activated', 'usable', 'available', 'unlocked', 'tappable', 'pressable'],
-  checked: ['checked', 'ticked', 'turned on', 'switched on', 'toggled on', 'on'],
-  unchecked: ['unchecked', 'unticked', 'turned off', 'switched off', 'toggled off', 'off', 'deselected', 'unselected'],
-  selected: ['selected', 'chosen', 'picked', 'highlighted', 'current'],
+  enabled: ['enabled', 'enable', 'clickable', 'activated', 'usable', 'available', 'unlocked', 'tappable', 'pressable'],
+  checked: ['checked', 'ticked', 'check marked'],
+  unchecked: ['unchecked', 'unticked', 'deselected', 'un checked', 'un ticked'],
+  selected: ['selected', 'chosen', 'picked', 'highlighted', 'current', 'pressed'],
+  unselected: ['unselected', 'un selected'],
+  // These four pairs mean different things on different elements ("active" on a tab is
+  // "selected", on a button "enabled"); the evaluator decides once it knows what was named.
+  active: ['active'],
+  inactive: ['inactive'],
+  on: ['on', 'turned on', 'switched on', 'toggled on'],
+  off: ['off', 'turned off', 'switched off', 'toggled off'],
+  open: ['open', 'opened'],
+  closed: ['closed'],
+  expanded: ['expanded', 'unfolded'],
+  collapsed: ['collapsed', 'folded'],
   visible: ['visible', 'shown', 'showing', 'displayed', 'present', 'there', 'on screen', 'on the screen', 'on the page',
-    'open', 'opened', 'expanded', 'up', 'rendered', 'in view', 'available to see', 'popped up'],
-  hidden: ['hidden', 'invisible', 'gone', 'removed', 'closed', 'collapsed', 'dismissed', 'absent', 'away', 'missing',
+    'up', 'rendered', 'in view', 'available to see', 'popped up'],
+  hidden: ['hidden', 'invisible', 'gone', 'removed', 'dismissed', 'absent', 'away', 'missing',
     'cleared away', 'out of view'],
   focused: ['focused', 'focussed', 'in focus'],
   empty: ['empty', 'blank', 'cleared', 'clear', 'reset', 'emptied', 'wiped'],
   filled: ['filled', 'filled in', 'filled out', 'populated', 'prefilled', 'pre filled', 'pre populated', 'prepopulated', 'non empty'],
   required: ['required', 'mandatory', 'compulsory'],
   optional: ['optional'],
-  readonly: ['read only', 'readonly', 'uneditable', 'non editable'],
+  readonly: ['read only', 'readonly', 'uneditable', 'non editable', 'not editable'],
   editable: ['editable'],
   invalid: ['invalid', 'in error', 'marked invalid', 'marked as invalid', 'in an error state', 'flagged'],
   valid: ['valid', 'marked valid'],
@@ -36,7 +47,11 @@ export const STATE_OPPOSITE = {
   required: 'optional', optional: 'required',
   readonly: 'editable', editable: 'readonly',
   invalid: 'valid', valid: 'invalid',
-  busy: 'idle', idle: 'busy'
+  busy: 'idle', idle: 'busy',
+  active: 'inactive', inactive: 'active',
+  on: 'off', off: 'on',
+  open: 'closed', closed: 'open',
+  expanded: 'collapsed', collapsed: 'expanded'
 };
 
 /** phrase -> state, longest phrases first so "greyed out" wins over "greyed". */
@@ -58,7 +73,9 @@ export const STATE_WORDS = {
   disabled: 'disabled', enabled: 'enabled', checked: 'checked', unchecked: 'not checked', selected: 'selected',
   unselected: 'not selected', visible: 'visible', hidden: 'not visible', focused: 'focused', blurred: 'not focused',
   empty: 'empty', filled: 'not empty', required: 'required', optional: 'optional', readonly: 'read-only',
-  editable: 'editable', invalid: 'marked invalid', valid: 'valid', busy: 'loading', idle: 'not loading'
+  editable: 'editable', invalid: 'marked invalid', valid: 'valid', busy: 'loading', idle: 'not loading',
+  active: 'active', inactive: 'not active', on: 'on', off: 'off', open: 'open', closed: 'closed',
+  expanded: 'expanded', collapsed: 'collapsed'
 };
 
 // ---------------------------------------------------------------------------
@@ -239,6 +256,11 @@ const SYNONYM_GROUPS = [
   ['minus', 'decrement', 'decrease'],
   ['wishlist', 'favorites', 'favourites', 'saved'],
   ['subtotal', 'sub'],
+  ['character', 'char', 'chars', 'characters'], ['number', 'num', 'no'], ['maximum', 'max'], ['minimum', 'min'], ['average', 'avg'],
+  ['information', 'info'], ['amount', 'amt'], ['previous', 'prev'], ['label', 'lbl'], ['text', 'txt'], ['value', 'val'], ['column', 'col'],
+  ['language', 'lang'], ['option', 'opt'], ['category', 'cat'], ['customer', 'cust'], ['transaction', 'txn'], ['balance', 'bal'],
+  ['percent', 'pct', 'percentage'], ['reference', 'ref'], ['document', 'doc'], ['application', 'app'], ['administrator', 'admin'],
+  ['authentication', 'auth'], ['navigation', 'nav'], ['organisation', 'organization', 'org'], ['department', 'dept'], ['invoice', 'inv'],
   ['shipping', 'delivery'],
   ['tax', 'gst', 'vat']
 ];
@@ -307,7 +329,7 @@ export const THIRD_PERSON = {
 export const VISUAL_WORDS = /\b(red|green|blue|yellow|orange|purple|pink|black|white|grey|gray|bold|italic|underlined|bigger|smaller|larger|wider|taller|centered|centred|aligned|rounded|blurry|blurred|transparent|opaque|bright|dark|colou?red|animated|smooth)\b/;
 
 // Words too vague to turn into a check.
-export const VAGUE_WORDS = /^(work|function|be working|be functional|be fine|be ok|be okay|be correct|be right|be good|behave|be better|be faster|be nice|make sense|be fixed|be broken|break|not break|look good|look right|look fine|look correct|look okay|look ok|feel right|be proper|be normal)\b/;
+export const VAGUE_WORDS = /^(function|be functional|be fine|be ok|be okay|be correct|be right|be good|behave|be better|be faster|be nice|make sense|be fixed|be broken|break|not break|look good|look right|look fine|look correct|look okay|look ok|feel right|be proper|be normal)\b/;
 
 // ---------------------------------------------------------------------------
 // Hinglish (romanised Hindi mixed with English), common in Indian teams.

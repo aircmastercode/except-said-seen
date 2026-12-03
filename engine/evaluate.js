@@ -9,14 +9,14 @@
 // network statuses, console output - so a verdict can always be traced to evidence.
 
 import { failedRequest, pathOf } from './world.js';
-import { resolve, makeScene, findKind, associatedNumber, resolveGroup, alternatives, isCollectionLike } from './resolve.js';
-import { labelOf, nameOf, shownText, isFormControl, isInteractive, isCheckable, sameThing } from './describe.js';
+import { resolve, makeScene, findKind, associatedNumber, resolveGroup, alternatives, isCollectionLike, scoreElement, nameCoverage, wordSequences, ACCEPT, NAME_FLOOR } from './resolve.js';
+import { labelOf, nameOf, shownText, isFormControl, isInteractive, isCheckable, sameThing, isGeneratedId } from './describe.js';
 import {
   norm, squash, truncate, wordsToNumbers, extractNumbers, soleNumber, formatNumber, numbersEqual, tokenize, stem,
   wordSimilarity, editDistance, relTime, joinList, capitalize
 } from './text.js';
-import { STATE_WORDS, KIND_NOUN, COMPOUNDS, areSynonyms } from './lexicon.js';
-import { describeExpectation } from './parse.js';
+import { STATE_WORDS, KIND_NOUN, COMPOUNDS, areSynonyms, lookupState, TARGET_STOPWORDS } from './lexicon.js';
+import { describeExpectation, makeTarget } from './parse.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -30,9 +30,30 @@ export function canon(s) {
   for (const [rx, to] of COMPOUNDS) out = out.replace(rx, to);
   // "10% off" on the page is "10 percent off" when spoken.
   out = out.replace(/(\d)\s*%/g, '$1 percent ');
+  // "1–5 of 12" on the page is "1 to 5 of 12" when spoken. A plain hyphen is a range only between
+  // two short numbers that rise ("1-5"), not inside a date or a phone number.
+  out = out.replace(/(\d)\s*[\u2012-\u2015]\s*(?=\d)/g, '$1 to ');
+  out = out.replace(/(?<![\d.,-])(\d{1,4})\s?-\s?(\d{1,4})(?![\d.,-])/g, (all, a, b) => (Number(b) > Number(a) ? `${a} to ${b}` : all));
   return out.replace(/[^\p{L}\p{N}%₹$€£./@+\- ]+/gu, ' ').replace(/\s+/g, ' ').trim();
 }
 const loose = (s) => canon(s).replace(/[^\p{L}\p{N}]/gu, '');
+
+const rxEscape = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Are the words of `b` in `a`, as whole words and in that order? "active" is not in "inactive",
+ * "10" is not in "110" or "10.50"; "check out" is in "Checkout now" (compounds may be joined).
+ * Both arguments are already canon().
+ */
+function containsWords(a, b) {
+  const words = b.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!words.length) return false;
+  const head = /^\d/.test(words[0]) ? '(?<![\\p{L}\\p{N}])(?<!\\d[.,])' : '(?<![\\p{L}\\p{N}])';
+  const tail = /\d$/.test(words[words.length - 1]) ? '(?![\\p{L}\\p{N}])(?![.,]\\d)' : '(?![\\p{L}\\p{N}])';
+  // Punctuation that was said is kept ("asha@ledger.test", "12/40", "3.2"): match the text as written first.
+  if (new RegExp(head + rxEscape(b) + tail, 'u').test(a)) return true;
+  return new RegExp(head + words.map(rxEscape).join('[^\\p{L}\\p{N}]*') + tail, 'u').test(a);
+}
 
 /**
  * Could `said` be a mis-hearing of `shown`? One letter apart, and not simply another form of
@@ -73,14 +94,14 @@ export function compareString(shown, op, value, quoted = false) {
   const b = canon(value);
   const la = loose(shown);
   const lb = loose(value);
-  const wordAligned = () => (` ${a} `).includes(` ${b} `) || (b.includes(' ') && la.includes(lb)) || (lb.length >= 4 && la === lb);
+  const wordAligned = () => containsWords(a, b) || (lb.length >= 4 && la === lb);
   let ok = false;
   let fuzzy = false;
   switch (op) {
     case 'equals': ok = a === b || la === lb; break;
     case 'ne': return { ok: !(a === b || la === lb), fuzzy: false };
-    case 'contains': ok = wordAligned() || a.includes(b); break;
-    case 'notContains': return { ok: !(wordAligned() || a.includes(b)), fuzzy: false };
+    case 'contains': ok = wordAligned(); break;
+    case 'notContains': return { ok: !wordAligned(), fuzzy: false };
     case 'startsWith': ok = a.startsWith(b) || la.startsWith(lb); break;
     case 'endsWith': ok = a.endsWith(b) || la.endsWith(lb); break;
     default: ok = a === b;
@@ -315,6 +336,10 @@ function evalTextOn(e, S, r, d) {
   const op = e.op;
   let { ok, fuzzy } = compareString(shown, op, e.value, e.quoted);
   let mode = op;
+  // A dropdown may be described by the value it submits rather than the label it shows.
+  if (d.tag === 'select' && d.value != null && String(d.value) !== shown && /^(?:equals|contains|startsWith|endsWith)$/.test(op) && !ok) {
+    ok = compareString(String(d.value), op, e.value, e.quoted).ok;
+  }
   // "the first item should be masala chai": a card says more than its title.
   if (!ok && op === 'equals' && !isInteractive(d) && !/^(?:heading)$/.test(d.role || '') && shown.length > String(e.value).length * 1.6) {
     const c = compareString(shown, 'contains', e.value, e.quoted);
@@ -357,7 +382,7 @@ function evalTextOn(e, S, r, d) {
 
   const out = verdict(ok ? 'match' : 'mismatch', expected, seen, {
     element: evidenceOf(d),
-    assertion: { type: 'text', el: d, mode, value: e.value, field: isFormControl(d) }
+    assertion: { type: 'text', el: d, mode, value: e.value, field: isFormControl(d), select: d.tag === 'select' || undefined }
   });
   if (notes.length) out.notes = notes;
   return out;
@@ -406,9 +431,13 @@ function evalPointed(e, S, r) {
     }
     return verdict('mismatch', `${what} is ${article} ${type}`, `${capitalize(labelOf(r.el))} is not ${article} ${type}`, { element: evidenceOf(r.el) });
   }
+  // A button or a field is a whole thing: what it says is its own label. Only a fragment of a
+  // sentence (one word of a heading) stands for the sentence around it.
+  if (isInteractive(r.el)) return null;
   for (const d of near.slice(1)) {
     const text = shownText(d);
     if (!text || text.length > 160) break;
+    if (isInteractive(d) || S.now.some((o) => isInteractive(o) && S.scene.isAncestor(d, o))) break;
     const v = evalTextOn({ ...e, op: 'contains' }, S, r, d);
     if (v.status === 'match') {
       v.notes = [...(v.notes || []), 'matched the element around the word you pointed at'];
@@ -416,6 +445,62 @@ function evalPointed(e, S, r) {
     }
   }
   return null;
+}
+
+/** "number of users", "total number of tasks", "users count" -> the noun whose number is meant. */
+function measuredNoun(t) {
+  const phrase = String(t.phrase || '');
+  const of = /^(?:total |overall )?(?:number|count|no|amount|quantity) of (?:the |all (?:the )?)?(.+)$/.exec(phrase);
+  if (of) return of[1];
+  const tail = /^(?:total |overall )?(.+?) (?:count|counter)$/.exec(phrase);
+  return tail ? tail[1] : null;
+}
+
+/**
+ * "The number of users should be 5". A page can answer that two ways: a figure it shows under
+ * that name ("Total users 12") and the things themselves, counted (five rows). When they agree,
+ * or only one exists, that is the answer. When they differ, a number that fits either was meant;
+ * one that fits neither is wrong.
+ */
+function evalMeasure(e, S, noun) {
+  // Something that goes by the whole name ("cart count" on a cart badge) is what was meant.
+  const whole = resolveTarget(e.target, S, 'number');
+  if (whole.el && nameCoverage(e.target.allTokens || e.target.tokens || [], whole.el, S.scene) >= 0.85) return null;
+  const nounTarget = makeTarget(noun);
+  const readings = [];
+  let shown = null;
+  for (const d of S.now) {
+    const n = soleNumber(shownText(d));
+    if (n === null) continue;
+    const { score, base } = scoreElement(nounTarget, d, S.scene, 'number');
+    if (base < NAME_FLOOR || score < ACCEPT) continue;
+    if (!shown || score > shown.score) shown = { d, score, value: n };
+  }
+  if (shown) {
+    readings.push({ value: shown.value, seen: `${labelOf(shown.d)} shows ${formatNumber(shown.value)}`, element: shown.d, assertion: { type: 'text', el: shown.d, mode: 'number', op: e.op, value: e.value, value2: e.value2 } });
+  }
+  const g = resolveGroup(nounTarget, S.scene);
+  if (g.count !== null && !(shown && g.via === 'text' && g.textEl && g.textEl.eid === shown.d.eid)) {
+    const names = g.members.slice(0, 4).map((d) => `"${truncate(nameOf(d), 30)}"`);
+    const where = g.container ? ` in ${labelOf(g.container)}` : '';
+    const seen = g.via === 'text' ? `${labelOf(g.textEl)} says "${truncate(shownText(g.textEl), 60)}"`
+      : g.count === 0 ? `none found${where}` : `${g.count} found${where}${names.length ? `: ${names.join(', ')}${g.members.length > 4 ? ', …' : ''}` : ''}`;
+    readings.push({ value: g.count, seen, element: g.members[0] || g.textEl || g.container, group: g.members, assertion: { type: 'count', members: g.members, container: g.container, textEl: g.textEl, op: e.op, value: e.value, via: g.via } });
+  }
+  if (!readings.length) return null;
+  const expected = `"${e.target.phrase}" ${numberPhrase(e)}`;
+  const fits = readings.filter((r) => compareNumber(r.value, e));
+  const pick = fits[0] || readings[0];
+  const distinct = new Set(readings.map((r) => r.value)).size > 1;
+  const everything = capitalize(readings.map((r) => r.seen).join('; '));
+  if (distinct && fits.length && fits.length < readings.length && e.op !== 'eq') {
+    return verdict('unverified', expected, `${everything}. Those differ, so say which is meant: the figure, or how many are listed.`, { reason: 'ambiguous-count', element: evidenceOf(pick.element) });
+  }
+  const out = verdict(fits.length ? 'match' : 'mismatch', expected, fits.length ? capitalize(pick.seen) : everything, {
+    actual: pick.value, element: evidenceOf(pick.element), group: pick.group ? pick.group.slice(0, 12).map(evidenceOf) : undefined, assertion: pick.assertion
+  });
+  if (fits.length && distinct) out.notes = [`also on the page: ${readings.filter((r) => r !== pick).map((r) => r.seen).join('; ')}`];
+  return out;
 }
 
 /** "the toast should say ...": a target named only by what kind of thing it is. */
@@ -429,6 +514,12 @@ function resolveKind(target, S) {
 function evalText(e, S) {
   const want = e.valueType === 'number' ? 'number' : undefined;
   if (e.target && e.target.kindOf && !(e.target.tokens && e.target.tokens.length) && !e.target.deictic) {
+    // "The notifications should be 3": a number is shown by a counter that goes by that name.
+    if (e.valueType === 'number') {
+      const words = tokenize(e.target.phrase).filter((w) => !TARGET_STOPWORDS.has(w));
+      const counter = resolveTarget({ phrase: e.target.phrase, tokens: words, allTokens: words }, S, 'number');
+      if (counter.el && associatedNumber(counter.el, S.scene).value != null) return withNotes(evalTextOn(e, S, counter, counter.el), counter);
+    }
     const k = resolveKind(e.target, S);
     const noun = KIND_NOUN[e.target.kindOf] || `a ${e.target.kindOf}`;
     if (!k) {
@@ -441,11 +532,16 @@ function evalText(e, S) {
   }
   const split = splitParts(e, S, evalText, want);
   if (split) return split;
+  if (e.valueType === 'number' && e.target && !e.target.deictic && !e.target.kindOf && !e._split) {
+    const noun = measuredNoun(e.target);
+    const measured = noun ? evalMeasure(e, S, noun) : null;
+    if (measured) return measured;
+  }
   const r = resolveTarget(e.target, S, want);
   if (!r.el) return notFound(e, S, r);
   if (e.target.quant === 'all' && r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalTextOn(e, S, r, d));
   const first = evalTextOn(e, S, r, r.el);
-  if (first.status === 'mismatch' && (r.via === 'pointer' || r.via === 'last') && e.valueType !== 'number') {
+  if (first.status === 'mismatch' && (r.via === 'pointer' || r.via === 'last') && e.valueType !== 'number' && /^(?:equals|contains|startsWith|endsWith)$/.test(e.op)) {
     const around = evalPointed(e, S, r);
     if (around) return around;
   }
@@ -469,66 +565,272 @@ function evalText(e, S) {
 const WANT_FOR_STATE = {
   disabled: 'control', enabled: 'control', checked: 'toggle', unchecked: 'toggle', focused: 'focus', blurred: 'focus',
   empty: 'field', filled: 'field', required: 'field', optional: 'field', readonly: 'field', editable: 'field',
-  invalid: 'field', valid: 'field'
+  invalid: 'field', valid: 'field', selected: 'select', unselected: 'select', active: 'select', inactive: 'select',
+  on: 'onoff', off: 'onoff', open: 'expand', closed: 'expand', expanded: 'expand', collapsed: 'expand'
 };
 
-/** The state an element is actually in, along the axis the expectation asks about. */
-function actualState(op, d, S) {
+/** Words in an element's class list: "nav-link is-active" -> nav, link, is, active. */
+const classWords = (d) => tokenize(String(d.cls || ''));
+const marked = (d, words) => { const mine = classWords(d); return words.find((w) => mine.includes(w)) || null; };
+
+const SELECT_MARKS = ['active', 'selected', 'current', 'chosen'];
+const ON_MARKS = ['on', 'active', 'checked', 'enabled'];
+const OFF_MARKS = ['off', 'inactive', 'unchecked'];
+const OPEN_MARKS = ['open', 'opened', 'expanded', 'show', 'shown'];
+const CLOSED_MARKS = ['closed', 'collapsed'];
+
+/** The element, and a wrapper that holds nothing else (an <li class="active"> around its link). */
+function withWrapper(d, S) {
+  const parent = d.p ? S.scene.byEid.get(d.p) : null;
+  if (!parent || isInteractive(parent)) return [d];
+  const text = squash(parent.text || '');
+  return text && text === squash(d.text || '') ? [d, parent] : [d];
+}
+
+/**
+ * Is this the chosen one among its peers (a tab, an option, a nav link, a filter button)?
+ * Returns { yes, how } or null when nothing here is ever marked as chosen.
+ */
+function selection(d, S) {
   const st = d.st || {};
+  if (st.selected) return { yes: true, how: 'aria-selected' };
+  if (st.pressed) return { yes: true, how: 'aria-pressed' };
+  if (st.current) return { yes: true, how: 'aria-current' };
+  if (st.checked && isCheckable(d)) return { yes: true, how: 'checked' };
+  const own = withWrapper(d, S);
+  for (const o of own) {
+    const cls = marked(o, SELECT_MARKS);
+    if (cls) return { yes: true, how: 'class', cls, on: o };
+  }
+  if (isCheckable(d)) return { yes: false, how: 'checked' };
+  if (st.selectable || /^(?:tab|option)$/.test(d.role || '') || d.tag === 'option') {
+    return { yes: false, how: /^(?:tab|option)$/.test(d.role || '') || d.tag === 'option' ? 'aria-selected' : 'aria-pressed' };
+  }
+  // Nothing on it says so. It is "not selected" only if one of its peers is marked as the chosen one.
+  for (const o of own) {
+    for (const peer of S.now) {
+      if (peer.eid === o.eid || peer.p !== o.p || peer.tag !== o.tag) continue;
+      const ps = peer.st || {};
+      if (ps.current) return { yes: false, how: 'aria-current' };
+      if (ps.selected) return { yes: false, how: 'aria-selected' };
+      if (ps.pressed) return { yes: false, how: 'aria-pressed' };
+      const cls = marked(peer, SELECT_MARKS);
+      if (cls) return { yes: false, how: 'class', cls, on: o };
+    }
+  }
+  return null;
+}
+
+/** Enabled or disabled, for things that can be either. */
+function ability(d) {
+  const st = d.st || {};
+  if (st.disabled) return { yes: false, how: 'disabled' };
+  const cls = marked(d, ['disabled']);
+  if (cls) return { yes: false, how: 'class', cls, note: 'read from its "disabled" class' };
+  return isInteractive(d) ? { yes: true, how: 'disabled' } : null;
+}
+
+/** Expanded or collapsed, for things that say so themselves (aria-expanded, <details>). */
+function expansion(d, S) {
+  const st = d.st || {};
+  if (st.expandable || st.expanded) {
+    // A <summary> speaks for the <details> around it.
+    const details = d.tag === 'summary' && d.p ? S.sceneAll.byEid.get(d.p) : null;
+    if (d.tag === 'details' || (details && details.tag === 'details')) return { yes: Boolean(st.expanded), how: 'open', on: details && details.tag === 'details' ? details : d };
+    return { yes: Boolean(st.expanded), how: 'aria-expanded' };
+  }
+  if (d.tag === 'dialog') return { yes: Boolean(st.open) && Boolean(d.vis), how: 'open' };
+  const open = marked(d, OPEN_MARKS);
+  if (open && d.vis) return { yes: true, how: 'class', cls: open };
+  const closed = marked(d, CLOSED_MARKS);
+  if (closed) return { yes: false, how: 'class', cls: closed, positive: false };
+  return null;
+}
+
+/**
+ * The state an element is in, along the axis the expectation asks about.
+ * Returns { actual, how?, on?, cls?, note? }, { unclear } when the word has two readings here that
+ * disagree, or null when this is not something that has that state.
+ */
+function readState(op, d, S) {
+  const st = d.st || {};
+  const pick = (r, yes, no) => (r ? { ...r, actual: r.yes ? yes : no, yesName: yes } : null);
   switch (op) {
-    case 'disabled': case 'enabled': return st.disabled ? 'disabled' : 'enabled';
+    case 'disabled': case 'enabled': return pick(ability(d), 'enabled', 'disabled');
     case 'checked': case 'unchecked':
-      if (!isCheckable(d) && st.checked === undefined && st.pressed === undefined) return null;
-      return st.checked || st.pressed ? 'checked' : 'unchecked';
-    case 'selected': case 'unselected':
-      return st.selected || st.checked || st.pressed || st.current ? 'selected' : 'unselected';
-    case 'focused': case 'blurred': return st.focused ? 'focused' : 'blurred';
-    case 'required': case 'optional': return st.required ? 'required' : 'optional';
-    case 'readonly': case 'editable': return st.readonly || st.disabled ? 'readonly' : 'editable';
-    case 'invalid': case 'valid': return st.invalid ? 'invalid' : 'valid';
+      if (!isCheckable(d) && st.checked === undefined && st.pressed === undefined && !st.selectable) return null;
+      if (isCheckable(d)) return { actual: st.checked ? 'checked' : 'unchecked', how: 'checked', yesName: 'checked' };
+      return { actual: st.checked || st.pressed || st.selected ? 'checked' : 'unchecked', how: st.selected ? 'aria-selected' : 'aria-pressed', yesName: 'checked' };
+    case 'selected': case 'unselected': return pick(selection(d, S), 'selected', 'unselected');
+    case 'on': case 'off': {
+      if (isCheckable(d)) return { actual: st.checked ? 'on' : 'off', how: 'checked', yesName: 'on' };
+      if (st.pressed || st.selected) return { actual: 'on', how: st.pressed ? 'aria-pressed' : 'aria-selected', yesName: 'on' };
+      if (st.selectable) return { actual: 'off', how: 'aria-pressed', yesName: 'on' };
+      const on = marked(d, ON_MARKS);
+      if (on) return { actual: 'on', how: 'class', cls: on, yesName: 'on' };
+      const off = marked(d, OFF_MARKS);
+      if (off) return { actual: 'off', how: 'class', cls: off, positive: false, yesName: 'on' };
+      return null;
+    }
+    case 'active': case 'inactive': {
+      const able = ability(d);
+      // On a checkbox the word could mean ticked or usable; a verdict only when both say the same.
+      if (/^checkbox$/.test(d.role || '') && able) {
+        const ticked = Boolean(st.checked);
+        if (ticked === able.yes) return { actual: ticked ? 'active' : 'inactive', how: 'checked', yesName: 'active' };
+        return { unclear: `"${op}" could mean ticked or usable here: ${labelOf(d)} is ${ticked ? 'ticked' : 'not ticked'} and ${able.yes ? 'enabled' : 'disabled'}. Say "checked" or "enabled" instead.` };
+      }
+      const sel = selection(d, S);
+      if (sel) return pick(sel, 'active', 'inactive');
+      return pick(able, 'active', 'inactive');
+    }
+    case 'open': case 'closed': return pick(expansion(d, S), 'open', 'closed');
+    case 'expanded': case 'collapsed': return pick(expansion(d, S), 'expanded', 'collapsed');
+    case 'focused': case 'blurred': return { actual: st.focused ? 'focused' : 'blurred' };
+    case 'required': case 'optional': return isFormControl(d) || st.required ? { actual: st.required ? 'required' : 'optional' } : null;
+    case 'readonly': case 'editable': return isFormControl(d) ? { actual: st.readonly || st.disabled ? 'readonly' : 'editable' } : null;
+    case 'invalid': case 'valid': return isFormControl(d) || st.invalid ? { actual: st.invalid ? 'invalid' : 'valid' } : null;
     case 'busy': case 'idle': {
       const spinning = st.busy || (d.kinds || []).includes('spinner') || S.now.some((o) => o.p === d.eid && (o.kinds || []).includes('spinner'));
-      return spinning ? 'busy' : 'idle';
+      return { actual: spinning ? 'busy' : 'idle' };
     }
     case 'empty': case 'filled': {
-      if (isFormControl(d)) return String(d.value ?? '') === '' ? 'empty' : 'filled';
+      if (isFormControl(d)) return { actual: String(d.value ?? '') === '' ? 'empty' : 'filled' };
       const text = shownText(d);
       const hasItems = S.now.some((o) => o.p === d.eid && o.vis);
-      if (!text && !hasItems) return 'empty';
-      if (/\b(?:is empty|empty|no items|nothing (?:here|yet|to show)|no results|0 items|nothing in)\b/i.test(text)) return 'empty';
-      return 'filled';
+      if (!text && !hasItems) return { actual: 'empty' };
+      if (/\b(?:is empty|empty|no items|nothing (?:here|yet|to show)|no results|0 items|nothing in)\b/i.test(text)) return { actual: 'empty' };
+      return { actual: 'filled' };
     }
     default: return null;
   }
 }
 
+const NEGATORS = new Set(['not', 'no', 'non', 'never', 'un', 'isnt', 'without']);
+
+/** Does a short label say this word? "Active" and "Status: Active" do; "Inactive" and "Not active" do not. */
+function saysWord(shown, word) {
+  const a = canon(shown).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const b = canon(word).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  if (!b.length || b.length > a.length) return false;
+  const at = a.length - b.length;
+  for (let i = 0; i < b.length; i++) if (a[at + i] !== b[i]) return false;
+  return at === 0 || !NEGATORS.has(a[at - 1]);
+}
+
+const STATUS_HINT = /^(?:status|state|badge|chip|tag|pill|indicator|flag|stage|phase)$/;
+
+/**
+ * A label that shows a status ("Active", "Suspended", "Pending") rather than a control that is
+ * in one. Its words are what there is to check.
+ */
+function isStatusLabel(d, target) {
+  if (!d || isInteractive(d)) return false;
+  const shown = shownText(d);
+  if (!shown || shown.length > 40) return false;
+  if (d.col || /^(?:cell|gridcell)$/.test(d.role || '') || (d.kinds || []).includes('badge')) return true;
+  if (tokenize(`${d.cls || ''} ${d.testid || ''} ${isGeneratedId(d.id) ? '' : d.id || ''}`).some((w) => STATUS_HINT.test(w))) return true;
+  if (target && (target.allTokens || target.tokens || []).some((w) => STATUS_HINT.test(w))) return true;
+  return Boolean(lookupState(canon(shown)));
+}
+
+function stateAsText(e, S, d) {
+  if (!e.word || !isStatusLabel(d, e.target)) return null;
+  const lbl = labelOf(d);
+  const shown = shownText(d);
+  const same = saysWord(shown, e.word);
+  const out = verdict(same !== Boolean(e.not) ? 'match' : 'mismatch', `${lbl} ${e.not ? 'does not say' : 'says'} "${e.word}"`, `${lbl} says "${truncate(shown, 60)}"`, {
+    element: evidenceOf(d), assertion: { type: 'text', el: d, mode: e.not ? 'notContains' : 'contains', value: e.word }
+  });
+  out.notes = ['it is a label, so its words were compared'];
+  return out;
+}
+
+const article = (word) => (/^[aeiou]/i.test(word) ? 'an' : 'a');
+
 function evalStateOn(e, S, d) {
   const lbl = labelOf(d);
-  const expected = `${lbl} is ${STATE_WORDS[e.op] || e.op}`;
-  const actual = actualState(e.op, d, S);
-  if (actual === null) {
-    return verdict('unverified', expected, `${lbl} is not something that can be ${STATE_WORDS[e.op] || e.op} (it is a ${d.role || d.tag}).`, {
+  const word = STATE_WORDS[e.op] || e.op;
+  const expected = `${lbl} is ${word}`;
+  // A status label is read as words; a control is read by the state it is in.
+  const asText = stateAsText(e, S, d);
+  if (asText) return asText;
+  const read = readState(e.op, d, S);
+  if (!read) {
+    const what = d.role || d.tag || 'element';
+    return verdict('unverified', expected, `${lbl} is not something EXPECT can read as ${word} or not (it is ${article(what)} ${what}).`, {
       reason: 'not-applicable', element: evidenceOf(d)
     });
   }
+  if (read.unclear) return verdict('unverified', expected, read.unclear, { reason: 'ambiguous-state', element: evidenceOf(d) });
+  const actual = read.actual;
   let seen = `${lbl} is ${STATE_WORDS[actual] || actual}`;
   if ((e.op === 'empty' || e.op === 'filled') && actual === 'filled') {
     const shown = shownText(d);
     seen = isFormControl(d) ? `${lbl} contains "${truncate(shown, 60)}"` : `${lbl} shows "${truncate(shown, 80)}"`;
   }
-  return verdict(actual === e.op ? 'match' : 'mismatch', expected, seen, {
-    element: evidenceOf(d), assertion: { type: 'state', el: d, op: e.op, field: isFormControl(d) }
+  const out = verdict(actual === e.op ? 'match' : 'mismatch', expected, seen, {
+    element: evidenceOf(d),
+    assertion: { type: 'state', el: read.on || d, op: e.op, field: isFormControl(d), how: read.how, cls: read.cls, positive: read.positive, holds: read.yesName ? e.op === read.yesName : undefined }
   });
+  const notes = [];
+  if (read.how === 'class') notes.push(`read from its "${read.cls}" class`);
+  if (notes.length) out.notes = notes;
+  return out;
+}
+
+const AS_PRESENCE = { open: 'present', closed: 'gone', expanded: 'present', collapsed: 'gone' };
+
+/**
+ * "the menu should be open", "the dialog should be closed". Something that says whether it is
+ * expanded answers for itself; a status label is read as words; anything else is open when it
+ * is on the page and closed when it is not.
+ */
+function evalOpenClosed(e, S) {
+  const t = e.target;
+  const asPresence = () => evalExists({ ...e, kind: 'exists', op: AS_PRESENCE[e.op] }, S);
+  // "the checkout page should open" is about where you are.
+  if (t.typeHint === 'page' && t.tokens && t.tokens.length) return asPresence();
+  const bareKind = t.kindOf && !(t.tokens && t.tokens.length) && !t.deictic;
+  if (!bareKind) {
+    const r = resolveTarget(t, S, 'expand');
+    if (r.el) {
+      const pool = [r.el, ...alternatives(t, S.sceneAll, r.el, { want: 'expand', margin: 0.2 })];
+      const says = pool.find((d) => !isStatusLabel(d, t) && readState(e.op, d, S));
+      if (says) return withNotes(evalStateOn(e, S, says), says === r.el ? r : null);
+      if (r.el.vis && isStatusLabel(r.el, t) && (lookupState(canon(shownText(r.el))) || saysWord(shownText(r.el), e.word || ''))) {
+        return withNotes(stateAsText(e, S, r.el), r);
+      }
+      // Whether a native dropdown is showing its options is not in the page at all.
+      if (r.el.vis && (r.el.tag === 'select' || (r.el.role === 'combobox' && !t.kindOf))) {
+        return verdict('unverified', `${labelOf(r.el)} is ${STATE_WORDS[e.op] || e.op}`, `EXPECT cannot see whether ${labelOf(r.el)} is showing its options. Say what should be selected in it instead.`, {
+          reason: 'not-applicable', element: evidenceOf(r.el)
+        });
+      }
+    }
+  }
+  return asPresence();
 }
 
 function evalState(e, S) {
-  const split = splitParts(e, S, evalState, WANT_FOR_STATE[e.op]);
+  const want = WANT_FOR_STATE[e.op];
+  const split = splitParts(e, S, evalState, want);
   if (split) return split;
-  const r = resolveTarget(e.target, S, WANT_FOR_STATE[e.op]);
+  if (AS_PRESENCE[e.op]) return evalOpenClosed(e, S);
+  const r = resolveTarget(e.target, S, want);
   if (!r.el) return notFound(e, S, r);
   if (e.target.quant === 'all' && r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalStateOn(e, S, d));
   if ((e.op === 'empty' || e.op === 'filled') && !isFormControl(r.el)) return evalEmptiness(e, S, r);
-  return withNotes(evalStateOn(e, S, r.el), r);
+  const first = evalStateOn(e, S, r.el);
+  // Several elements can answer to one name (a label and the checkbox it labels). If the best
+  // guess cannot be in this state and another one can, that is the one that was meant.
+  if (first.status === 'unverified' && first.reason === 'not-applicable') {
+    for (const other of alternatives(e.target, S.scene, r.el, { want, margin: 0.25 })) {
+      const v = evalStateOn(e, S, other);
+      if (v.status !== 'unverified') return withNotes(v, null, [`several elements answer to ${targetWords(e.target)}; this is the one that can be ${STATE_WORDS[e.op] || e.op}`]);
+    }
+  }
+  return withNotes(first, r);
 }
 
 /**
@@ -610,7 +912,7 @@ function messageText(d) {
   return truncate(text || nameOf(d), 120);
 }
 
-const EMPTY_TEXT = /\b(?:no (?:results?|items?|matches|products?|records?|entries|data|orders?|messages?)|nothing|not found|is empty|0 (?:results?|items?|matches))\b/i;
+const EMPTY_TEXT = /\b(?:no (?:results?|items?|matches|products?|records?|entries|data|orders?|messages?|users?|tasks?|notifications?|rows?|files?|events?|comments?|posts?)\b|no [a-z]+(?: [a-z]+){0,3} (?:match|matches|matched|found|available|yet|to (?:show|display|see)|here)\b|nothing\b|not found\b|is empty\b|0 (?:results?|items?|matches)\b)/i;
 
 /** A short line on the page that says there is nothing to show ("No results for ..."). */
 function emptyState(S) {
@@ -758,6 +1060,37 @@ function evalExistsKind(e, S) {
   return out;
 }
 
+/**
+ * Does the element hold the phrase's words, but in another order and another form? "User deleted"
+ * is not a heading that says "Delete user?" - one is a report, the other a question.
+ */
+function scrambled(t, d) {
+  const said = t.allTokens || t.tokens || [];
+  if (said.length < 2) return false;
+  let judged = false;
+  // Each thing the element goes by: what it says, its label, its id ("add-task" is not "task added").
+  for (const words of wordSequences(d)) {
+    let last = -1;
+    let inOrder = true;
+    let sameForm = true;
+    let all = true;
+    for (const q of said) {
+      let at = words.indexOf(q);
+      if (at === -1) {
+        at = words.findIndex((w) => sim(q, w) >= 0.8);
+        if (at === -1) { all = false; break; }
+        sameForm = false;
+      }
+      if (at < last) inOrder = false;
+      last = at;
+    }
+    if (!all) continue;
+    if (inOrder || sameForm) return false;   // one of its names says it the way it was said
+    judged = true;
+  }
+  return judged;
+}
+
 function evalExists(e, S) {
   if (!e.target) return evalExistsText(e, S);
   const t = e.target;
@@ -765,15 +1098,49 @@ function evalExists(e, S) {
   if (t.typeHint === 'page' && t.tokens.length) {
     return evalUrl({ kind: 'url', op: 'on', value: t.tokens.filter((x) => !/^(?:page|screen|view)$/.test(x)).join(' ') || t.phrase, negated: e.op !== 'present' || undefined }, S);
   }
-  if (t.kindOf) return evalExistsKind(e, S);
+  if (t.kindOf) {
+    // "You have 3 unread notifications" is a line of text before it is "a notification about ...".
+    if (!t.article && !e.text && t.kindRest && t.phrase.split(' ').length >= 3) {
+      const line = findText(t.phrase, S, false);
+      if (line && !line.fuzzy && (line.w.visibleAtEnd || e.op !== 'gone')) {
+        const d = line.w.desc;
+        if (e.op === 'present') {
+          return verdict('match', `"${t.phrase}" is shown`, `${labelOf(d)} says "${messageText(d)}"`, { element: evidenceOf(d), assertion: { type: 'textShown', text: t.phrase } });
+        }
+        return verdict('mismatch', `"${t.phrase}" is not shown`, `${labelOf(d)} says "${messageText(d)}"`, { element: evidenceOf(d), assertion: { type: 'textGone', text: t.phrase } });
+      }
+    }
+    return evalExistsKind(e, S);
+  }
 
-  const r = resolve(t, S.scene, {});
+  // "The delete button" names an element. A phrase said without "the" and without saying what
+  // kind of thing it is ("I should see order placed") is first of all words on the page.
+  const named = Boolean(t.article || t.typeHint || t.deictic || t.ordinal || t.quant);
+  const words = e.text || t.phrase;
+  const asWords = findText(words, S, false);
+  const wordsNow = asWords && asWords.w.visibleAtEnd ? asWords : null;
+  let r = resolve(t, S.scene, {});
+  if (r.el && !named && scrambled(t, r.el)) r = { ...r, el: null, near: [r.el] };
   const lbl = r.el ? labelOf(r.el) : targetWords(t);
   const textOk = (d) => !e.text || compareString(shownText(d), 'contains', e.text, e.quoted).ok;
   const saying = e.text ? ` saying "${truncate(e.text, 60)}"` : '';
+  const shownAsWords = (hit) => {
+    const d = hit.w.desc;
+    // When the words are all the element says, it is simply that element being shown.
+    const whole = canon(shownText(d)) === canon(words);
+    const out = verdict('match', whole ? `${capitalize(labelOf(d))} is shown` : `"${t.phrase}" is shown`, whole ? `${capitalize(labelOf(d))} is shown` : `${labelOf(d)} says "${messageText(d)}"`, {
+      element: evidenceOf(d), assertion: whole ? { type: 'visible', el: d } : { type: 'textShown', text: words }
+    });
+    const notes = [];
+    if (!hit.w.visibleAtEnd) notes.push(`it appeared ${when(S, hit.w.appearedAt)} and was gone again by the time you finished speaking`);
+    if (hit.fuzzy) notes.push('matched allowing for a mis-heard word');
+    if (notes.length) out.notes = notes;
+    return out;
+  };
 
   if (e.op === 'present') {
     const expected = `${capitalize(lbl)}${saying} is shown`;
+    if (!named && wordsNow && !wordsNow.fuzzy) return shownAsWords(wordsNow);
     if (r.el && textOk(r.el)) {
       return withNotes(verdict('match', expected, `${capitalize(lbl)} is shown${e.text ? `: "${messageText(r.el)}"` : ''}`, {
         element: evidenceOf(r.el), assertion: { type: 'visible', el: r.el, text: e.text }
@@ -786,7 +1153,7 @@ function evalExists(e, S) {
     }
     // Shown and gone again since the trigger?
     const transient = resolve(t, makeScene([...S.win.values()].filter((w) => w.appearedAt !== null && !w.visibleAtEnd).map((w) => w.desc), { aliasOf: S.frame.aliasOf }), {});
-    if (transient.el && textOk(transient.el)) {
+    if (transient.el && textOk(transient.el) && (named || !scrambled(t, transient.el))) {
       const w = S.win.get(transient.el.eid);
       const out = verdict('match', `${capitalize(labelOf(transient.el))}${saying} is shown`, `${capitalize(labelOf(transient.el))} appeared ${when(S, w.appearedAt)}`, {
         element: evidenceOf(transient.el), assertion: { type: 'visible', el: transient.el, text: e.text }
@@ -796,24 +1163,17 @@ function evalExists(e, S) {
     }
     // In the document but hidden.
     const hidden = resolve(t, S.sceneAll, {});
-    if (hidden.el && !hidden.el.vis) {
+    if (hidden.el && !hidden.el.vis && (named || !scrambled(t, hidden.el))) {
       return verdict('mismatch', `${capitalize(labelOf(hidden.el))}${saying} is shown`, `${capitalize(labelOf(hidden.el))} exists but is hidden`, {
         element: evidenceOf(hidden.el), assertion: { type: 'visible', el: hidden.el, text: e.text }
       });
     }
     // "I should see order placed": maybe they meant the words.
-    const asText = findText(e.text || t.phrase, S, false);
-    if (asText) {
-      const out = verdict('match', `"${t.phrase}" is shown`, `${labelOf(asText.w.desc)} says "${messageText(asText.w.desc)}"`, {
-        element: evidenceOf(asText.w.desc), assertion: { type: 'textShown', text: e.text || t.phrase }
-      });
-      if (asText.fuzzy) out.notes = ['matched allowing for a mis-heard word'];
-      return out;
-    }
+    if (asWords) return shownAsWords(asWords);
     // Seen at some other time in this recording -> we know what it is, and it is not here now.
     const known = knownEarlier(t, S);
     const src = sourceHint(t, S);
-    if (known) {
+    if (known && (named || !scrambled(t, known))) {
       return verdict('mismatch', `${capitalize(labelOf(known))}${saying} is shown`, `${capitalize(labelOf(known))} is not on the page${describeNew(S) || describeEmpty(S)}`, {
         assertion: { type: 'visible', el: known, text: e.text }, source: src || undefined
       });
@@ -827,14 +1187,25 @@ function evalExists(e, S) {
 
   // absent / gone
   const expected = e.op === 'gone' ? `${capitalize(lbl)} goes away` : `${capitalize(lbl)}${saying} is not shown`;
+  // The words themselves are on the page (or, for "should not see", came up after the action).
+  let stillSaid = e.op === 'gone' ? wordsNow : (wordsNow || (asWords && !asWords.fuzzy ? asWords : null));
+  // A line that says there are none ("No users match your filters.") is not those things being shown.
+  if (stillSaid && EMPTY_TEXT.test(shownText(stillSaid.w.desc)) && !EMPTY_TEXT.test(words)) stillSaid = null;
+  if (stillSaid && !stillSaid.fuzzy && (!named || !r.el)) {
+    const d = stillSaid.w.desc;
+    const appeared = stillSaid.w.appearedAt !== null ? ` (${when(S, stillSaid.w.appearedAt)})` : '';
+    return verdict('mismatch', e.op === 'gone' ? `"${t.phrase}" goes away` : `"${t.phrase}" is not shown`, `${labelOf(d)} says "${messageText(d)}"${appeared}`, {
+      element: evidenceOf(d), assertion: { type: 'textGone', text: words }
+    });
+  }
   if (r.el && textOk(r.el)) {
     return withNotes(verdict('mismatch', expected, `${capitalize(lbl)} is ${e.op === 'gone' ? 'still ' : ''}shown${shownText(r.el) && shownText(r.el).length < 100 && nameOf(r.el) !== shownText(r.el) ? `: "${messageText(r.el)}"` : ''}`, {
       element: evidenceOf(r.el), assertion: { type: 'hidden', el: r.el }
     }), r);
   }
-  if (r.group && r.group.length) { /* quant all handled by r.el above */ }
   // Not visible. Do we know what it was?
-  const before = knownEarlier(t, S);
+  let before = knownEarlier(t, S);
+  if (before && !named && scrambled(t, before)) before = null;
   const out = verdict('match', before ? `${capitalize(labelOf(before))} ${e.op === 'gone' ? 'goes away' : 'is not shown'}` : expected, 'It is not on the page', {
     assertion: before ? { type: 'hidden', el: before } : { type: 'textGone', text: t.phrase }
   });
@@ -863,11 +1234,34 @@ function countedEarlier(target, S) {
   return null;
 }
 
+/** A short line on the page that says the phrase as it was spoken: "2 items left". */
+function statedOnPage(literal, S) {
+  let best = null;
+  for (const d of S.now) {
+    const shown = shownText(d);
+    if (!shown || shown.length > 80) continue;
+    const c = compareString(shown, 'contains', literal, true);
+    if (c.ok && (!best || shown.length < shownText(best).length)) best = d;
+  }
+  return best;
+}
+
 function evalCount(e, S) {
   const t = e.target;
-  const g = resolveGroup(t, S.scene);
   const what = `"${t.head || t.phrase}"${t.scope ? ` in "${t.scope}"` : ''}`;
   const expected = `${capitalize(COUNT_OP[e.op] || 'exactly')} ${e.value} × ${what}`;
+
+  // The page says it in so many words: "2 items left".
+  if (e.literal && (e.op === 'eq' || e.op === 'ne')) {
+    const line = statedOnPage(e.literal, S);
+    if (line) {
+      return verdict(e.op === 'eq' ? 'match' : 'mismatch', expected, `${labelOf(line)} says "${truncate(shownText(line), 60)}"`, {
+        actual: e.value, element: evidenceOf(line), assertion: { type: e.op === 'eq' ? 'textShown' : 'textGone', text: e.literal }
+      });
+    }
+  }
+
+  const g = resolveGroup(t, S.scene);
   if (g.count === null) {
     // None now - but if they were on the page earlier, EXPECT knows what is being counted: zero of them.
     const earlier = countedEarlier(t, S);
@@ -879,16 +1273,28 @@ function evalCount(e, S) {
         assertion: { type: 'count', members: earlier.members, op: e.op, value: e.value, via: 'elements' }
       });
     }
-    if (e.value === 0 && e.op === 'eq') {
-      return verdict('match', expected, `None found`, { assertion: { type: 'textGone', text: t.head || t.phrase }, notes: ['EXPECT found nothing by that name on the page'] });
+    // Nothing answers to that name, but the page itself says there is nothing to show.
+    const empty = emptyState(S);
+    if (empty) {
+      const ok = compareNumber(0, { op: e.op, value: e.value });
+      return verdict(ok ? 'match' : 'mismatch', expected, `None found. The page says "${truncate(empty.text, 80)}"`, {
+        actual: 0, element: evidenceOf(empty.el), assertion: { type: 'textShown', text: empty.text }
+      });
     }
+    // "I should not see Water plants": nothing to count, so the question is whether it is on the page.
+    if (e.orAbsent) {
+      const v = evalExists({ kind: 'exists', op: 'absent', target: t }, S);
+      if (v.status === 'match' || (t.allTokens || t.tokens || []).length > 1) return v;
+    }
+    // "No users" when EXPECT cannot tell what a user looks like here is not something it can confirm.
     const r = resolve(t, S.scene, {});
     return verdict('unverified', expected, `EXPECT could not work out what counts as ${what} on this page.`, {
       reason: 'target-not-found', suggestions: (r.near || []).map((d) => `"${nameOf(d)}"`).slice(0, 3)
     });
   }
-  const ok = compareNumber(g.count, { op: e.op, value: e.value });
+  let ok = compareNumber(g.count, { op: e.op, value: e.value });
   let seen;
+  const notes = [];
   if (g.via === 'text') seen = `${labelOf(g.textEl)} says "${truncate(shownText(g.textEl), 60)}"`;
   else if (g.via === 'empty') seen = `${labelOf(g.container)} is empty${shownText(g.container) ? ` ("${truncate(shownText(g.container), 60)}")` : ''}`;
   else {
@@ -898,12 +1304,34 @@ function evalCount(e, S) {
       ? `None found${where}${describeEmpty(S)}`
       : `${g.count} found${where}${names.length ? `: ${names.join(', ')}${g.members.length > 4 ? ', …' : ''}` : ''}`;
   }
-  return verdict(ok ? 'match' : 'mismatch', expected, seen, {
+  // The same noun can be counted two ways on one page (rows on this page, rows in all). When they
+  // disagree, a number that fits neither is wrong; one that fits either is what was meant.
+  if (g.rival && g.via !== 'text') {
+    const other = compareNumber(g.rival.count, { op: e.op, value: e.value });
+    if (other !== ok) {
+      if (e.op !== 'eq') {
+        return verdict('unverified', expected, `${what} can be counted two ways here: ${g.count} or ${g.rival.count}. Say where to count, for example "in the table".`, {
+          reason: 'ambiguous-count', group: g.members.slice(0, 12).map(evidenceOf)
+        });
+      }
+      if (other) {
+        ok = true;
+        const names = g.rival.members.slice(0, 4).map((d) => `"${truncate(nameOf(d), 30)}"`);
+        seen = `${g.rival.count} found${names.length ? `: ${names.join(', ')}${g.rival.members.length > 4 ? ', …' : ''}` : ''}`;
+        notes.push(`counted another way there are ${g.count}`);
+        g.members = g.rival.members;
+        g.count = g.rival.count;
+      }
+    }
+  }
+  const out = verdict(ok ? 'match' : 'mismatch', expected, seen, {
     actual: g.count,
     element: evidenceOf(g.members[0] || g.textEl || g.container),
     group: g.members.slice(0, 12).map(evidenceOf),
     assertion: { type: 'count', members: g.members, container: g.container, textEl: g.textEl, op: e.op, value: e.value, via: g.via }
   });
+  if (notes.length) out.notes = notes;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -934,9 +1362,19 @@ function onPage(value, S) {
     const p = u.path.replace(/\/index\.html?$/, '/').replace(/\/+$/, '');
     if (p === base || p === '' || /\/(?:home|index)$/.test(p)) return { ok: true, via: 'url', url: u };
   }
-  const headings = S.now.filter((d) => d.role === 'heading' && (d.level === undefined || d.level <= 2));
-  for (const h of headings) if (covers(tokenize(shownText(h)).map(stem))) return { ok: true, via: 'heading', el: h, url: u };
-  if (covers(tokenize(S.world.titleAt(S.frame.tEval)).map(stem))) return { ok: true, via: 'title', url: u };
+  // The main heading, or the title, names the page - when those words are most of what it says.
+  // "Order summary" on the checkout page does not make it the orders page.
+  const names = (text) => {
+    const tokens = tokenize(text).map(stem).filter((t) => !/^(?:the|a|an|your|my|our|to|of|for|and|in|on|at|page|screen)$/.test(t));
+    if (!tokens.length || !covers(tokens)) return false;
+    return tokens.filter((p) => want.some((w) => sim(w, p) >= 0.9)).length / tokens.length > 0.5;
+  };
+  const all = S.now.filter((d) => d.role === 'heading' && (d.level === undefined || d.level <= 2));
+  const top = Math.min(...all.map((d) => d.level || 2));
+  const headings = all.filter((d) => (d.level || 2) === top);
+  for (const h of headings) if (names(shownText(h))) return { ok: true, via: 'heading', el: h, url: u };
+  const title = S.world.titleAt(S.frame.tEval);
+  if (title.split(/\s+[-\u2013\u2014|\u00b7\u2022:]\s+|\s*[|\u00b7\u2022]\s*/).some((part) => names(part))) return { ok: true, via: 'title', url: u };
   return { ok: false, url: u, headings };
 }
 
@@ -997,10 +1435,18 @@ function evalUrl(e, S) {
 function evalTitle(e, S) {
   const title = S.world.titleAt(S.frame.tEval);
   let { ok } = compareString(title, e.op === 'equals' ? 'equals' : 'contains', e.value, e.quoted);
+  let mode = e.op;
+  // "Users - Ledger Admin": the page's own name is one part of the title.
+  if (!ok && e.op === 'equals' && !e.quoted) {
+    const parts = title.split(/\s+[-\u2013\u2014|\u00b7\u2022:]\s+|\s*[|\u00b7\u2022]\s*/).map((p) => p.trim()).filter(Boolean);
+    if (parts.length > 1 && parts.some((p) => compareString(p, 'equals', e.value).ok)) { ok = true; mode = 'contains'; }
+  }
   if (e.negated) ok = !ok;
-  return verdict(ok ? 'match' : 'mismatch', `The page title ${e.negated ? 'does not ' : ''}${e.op === 'equals' ? (e.negated ? 'equal' : 'is') : 'contain' + (e.negated ? '' : 's')} "${e.value}"`, `The page title is "${truncate(title, 80)}"`, {
-    assertion: { type: 'title', mode: e.op, value: e.value, negated: e.negated }
+  const out = verdict(ok ? 'match' : 'mismatch', `The page title ${e.negated ? 'does not ' : ''}${e.op === 'equals' ? (e.negated ? 'equal' : 'is') : 'contain' + (e.negated ? '' : 's')} "${e.value}"`, `The page title is "${truncate(title, 80)}"`, {
+    assertion: { type: 'title', mode, value: e.value, negated: e.negated }
   });
+  if (mode !== e.op) out.notes = ['matched the part of the title that names the page'];
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1138,7 +1584,11 @@ function evalChange(e, S) {
   const d = r.el;
   if (!d) return notFound(e, S, r);
   const lbl = labelOf(d);
-  const expected = `${lbl} ${CHANGE_WORDS[e.op]}${e.by !== undefined ? ` by ${formatNumber(e.by)}` : ''}`;
+  const span = e.op === 'fromTo' || e.op === 'notFromTo';
+  const said = (v) => (typeof v === 'number' ? formatNumber(v) : `"${truncate(v, 40)}"`);
+  const expected = span
+    ? `${lbl} ${e.op === 'fromTo' ? 'goes' : 'does not go'} from ${said(e.from)} to ${said(e.to)}`
+    : `${lbl} ${CHANGE_WORDS[e.op]}${e.by !== undefined ? ` by ${formatNumber(e.by)}` : ''}`;
 
   const afterD = rNow.el ? world.descAt(rNow.el.eid, frame.tEval) : null;
   let beforeD = world.descAt(d.eid, frame.tBase);
@@ -1161,6 +1611,18 @@ function evalChange(e, S) {
   }
   const nb = before.value;
   const na = after.value;
+  if (span) {
+    const numeric = e.valueType === 'number';
+    const was = numeric ? nb != null && numbersEqual(nb, e.from) : compareString(beforeText, 'contains', String(e.from)).ok;
+    const is = numeric ? na != null && numbersEqual(na, e.to) : compareString(afterText, 'contains', String(e.to)).ok;
+    const moved = canon(afterText) !== canon(beforeText);
+    const seen = moved
+      ? `${lbl} went from ${numeric && nb != null && na != null ? `${formatNumber(nb)} to ${formatNumber(na)}` : `"${truncate(beforeText, 50)}" to "${truncate(afterText, 50)}"`}`
+      : `${lbl} stayed at ${numeric && na != null ? formatNumber(na) : `"${truncate(afterText, 60)}"`}`;
+    return verdict((was && is) !== (e.op === 'notFromTo') ? 'match' : 'mismatch', expected, seen, {
+      element: evidenceOf((after && after.el) || d), before: nb, actual: na, assertion: { ...recipe, from: e.from, to: e.to, numeric }
+    });
+  }
   if (nb != null && na != null) {
     const diff = na - nb;
     let ok;

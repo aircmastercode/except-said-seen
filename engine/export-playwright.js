@@ -82,6 +82,29 @@ function groupLocator(members, container) {
 const NUM_MATCHER = { gt: 'toBeGreaterThan', gte: 'toBeGreaterThanOrEqual', lt: 'toBeLessThan', lte: 'toBeLessThanOrEqual' };
 
 /**
+ * A state is asserted on whatever carried it in the recording: the checked property, an ARIA
+ * attribute, the open property of a <details>, or a class such as "active".
+ */
+function stateMatcher(A, to, toOnly) {
+  if (!A.how || A.holds === undefined) return null;
+  const yes = A.holds;
+  switch (A.how) {
+    case 'checked': return yes ? `toBeChecked(${toOnly})` : `not.toBeChecked(${toOnly})`;
+    case 'disabled': return yes ? `toBeEnabled(${toOnly})` : `toBeDisabled(${toOnly})`;
+    case 'aria-selected': case 'aria-pressed': case 'aria-expanded':
+      return `${yes ? '' : 'not.'}toHaveAttribute('${A.how}', 'true'${to})`;
+    case 'aria-current': return `${yes ? '' : 'not.'}toHaveAttribute('aria-current', /^(?!false$).+/${to})`;
+    case 'open': return `toHaveJSProperty('open', ${yes}${to})`;
+    case 'class': {
+      if (!A.cls || !/^[a-z0-9]+$/i.test(A.cls)) return null;
+      const present = yes === (A.positive !== false);
+      return `${present ? '' : 'not.'}toHaveClass(/(?:^|[\\s_-])${A.cls}(?:$|[\\s_-])/${to})`;
+    }
+    default: return null;
+  }
+}
+
+/**
  * Code for one check.
  * @returns {{ before: string[], after: string[] }}  lines to put before / after the trigger step
  */
@@ -106,15 +129,18 @@ function genCheck(c, it, n, need) {
 
   switch (A.type) {
     case 'text': {
-      const L = locatorOf(A.el);
-      if (!L) return skip('no stable locator was recorded for this element');
-      const fn = A.field ? 'toHaveValue' : 'toHaveText';
+      const whole = locatorOf(A.el);
+      if (!whole) return skip('no stable locator was recorded for this element');
+      // A dropdown shows the label of the chosen option; its value is what it submits.
+      const L = A.select ? `${whole}.locator('option:checked')` : whole;
+      const isField = A.field && !A.select;
+      const fn = isField ? 'toHaveValue' : 'toHaveText';
       if (A.mode === 'number') {
         if (!A.op || A.op === 'eq') out.after.push(`await soft(${L}, ${msg}).${fn}(${numberRegex(A.value)}${to});`);
         else if (A.op === 'ne') out.after.push(`await soft(${L}, ${msg}).not.${fn}(${numberRegex(A.value)}${to});`);
         else {
           need.num = true;
-          const read = `num(await ${L}.${A.field ? 'inputValue' : 'innerText'}())`;
+          const read = `num(await ${L}.${isField ? 'inputValue' : 'innerText'}())`;
           if (A.op === 'between') {
             out.after.push(`soft(${read}, ${msg}).toBeGreaterThanOrEqual(${Math.min(A.value, A.value2)});`);
             out.after.push(`soft(${read}, ${msg}).toBeLessThanOrEqual(${Math.max(A.value, A.value2)});`);
@@ -127,10 +153,10 @@ function genCheck(c, it, n, need) {
       const t = rxText(A.value);
       switch (A.mode) {
         case 'contains':
-          out.after.push(A.field ? `await soft(${L}, ${msg}).toHaveValue(/${t}/i${to});` : `await soft(${L}, ${msg}).toContainText(${q(A.value)}, { ignoreCase: true${failing ? ', timeout: 2500' : ''} });`);
+          out.after.push(isField ? `await soft(${L}, ${msg}).toHaveValue(/${t}/i${to});` : `await soft(${L}, ${msg}).toContainText(${q(A.value)}, { ignoreCase: true${failing ? ', timeout: 2500' : ''} });`);
           break;
         case 'notContains':
-          out.after.push(A.field ? `await soft(${L}, ${msg}).not.toHaveValue(/${t}/i${to});` : `await soft(${L}, ${msg}).not.toContainText(${q(A.value)}, { ignoreCase: true${failing ? ', timeout: 2500' : ''} });`);
+          out.after.push(isField ? `await soft(${L}, ${msg}).not.toHaveValue(/${t}/i${to});` : `await soft(${L}, ${msg}).not.toContainText(${q(A.value)}, { ignoreCase: true${failing ? ', timeout: 2500' : ''} });`);
           break;
         case 'ne': out.after.push(`await soft(${L}, ${msg}).not.${fn}(/^\\s*${t}\\s*$/i${to});`); break;
         case 'startsWith': out.after.push(`await soft(${L}, ${msg}).${fn}(/^\\s*${t}/i${to});`); break;
@@ -142,7 +168,7 @@ function genCheck(c, it, n, need) {
     case 'state': {
       const L = locatorOf(A.el);
       if (!L) return skip('no stable locator was recorded for this element');
-      const m = {
+      const m = stateMatcher(A, to, toOnly) || {
         disabled: `toBeDisabled(${toOnly})`, enabled: `toBeEnabled(${toOnly})`, checked: `toBeChecked(${toOnly})`,
         unchecked: `not.toBeChecked(${toOnly})`, focused: `toBeFocused(${toOnly})`, blurred: `not.toBeFocused(${toOnly})`,
         empty: A.field ? `toHaveValue(''${to})` : `toHaveText(/^\\s*$/${to})`,
@@ -275,6 +301,11 @@ function genCheck(c, it, n, need) {
         case 'decrease': out.after.push(A.by !== undefined ? `${poll}.toBe(before${n} - ${A.by});` : `${poll}.toBeLessThan(before${n});`); break;
         case 'unchanged': out.after.push(`await page.waitForTimeout(400);`, `soft(num(await ${L}.innerText()), ${msg}).toBe(before${n});`); break;
         case 'changed': out.after.push(`${poll}.not.toBe(before${n});`); break;
+        case 'fromTo':
+          if (!A.numeric) return skip('a change between two pieces of text is reported but not asserted automatically');
+          out.before.push(`soft(before${n}, ${msg}).toBe(${A.from});`);
+          out.after.push(`${poll}.toBe(${A.to});`);
+          break;
         case 'notIncrease': out.after.push(`await page.waitForTimeout(400);`, `soft(num(await ${L}.innerText()), ${msg}).toBeLessThanOrEqual(before${n});`); break;
         case 'notDecrease': out.after.push(`await page.waitForTimeout(400);`, `soft(num(await ${L}.innerText()), ${msg}).toBeGreaterThanOrEqual(before${n});`); break;
         default: return skip('unknown change');

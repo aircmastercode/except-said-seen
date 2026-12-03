@@ -136,9 +136,24 @@ export function phoneticKey(word) {
  * Similarity between a spoken word and a word found in the app, in [0, 1].
  * 1 = same word or same stem; lower tiers cover typos and mis-hearings.
  */
+// The same pairs of words are compared again and again (every element against every spoken
+// word, on every update), so results are remembered.
+const SIMILARITY = new Map();
+
 export function wordSimilarity(a, b) {
   if (!a || !b) return 0;
   if (a === b) return 1;
+  const key = a < b ? a + '\n' + b : b + '\n' + a;
+  let known = SIMILARITY.get(key);
+  if (known === undefined) {
+    known = computeSimilarity(a, b);
+    if (SIMILARITY.size > 50000) SIMILARITY.clear();
+    SIMILARITY.set(key, known);
+  }
+  return known;
+}
+
+function computeSimilarity(a, b) {
   const sa = stem(a);
   const sb = stem(b);
   if (sa === sb) return 0.96;
@@ -223,7 +238,12 @@ export function wordsToNumbers(text) {
     if (w === 'one' && ONE_AS_PRONOUN_BEFORE.has(prevWord)) startsNumber = false;
     if (w === 'one' && !trailing) {
       const nx = peekWord(i + 1);
-      if (nx && (nx.w === 'of' || nx.w === 'more' || nx.w === 'another')) startsNumber = false;
+      if (nx && (nx.w === 'more' || nx.w === 'another')) startsNumber = false;
+      // "one of the items" is a pronoun; "page one of three" is a number.
+      if (nx && nx.w === 'of') {
+        const after = peekWord(nx.idx + 1);
+        if (!(after && (isNumberWord(after.w) || /^\d/.test(after.w)))) startsNumber = false;
+      }
     }
     if (!startsNumber) { out.push(raw); i++; continue; }
 

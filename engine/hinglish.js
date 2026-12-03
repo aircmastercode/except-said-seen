@@ -51,9 +51,11 @@ const VERB_HONA = {
   remove: 'disappear', removed: 'disappear', delete: 'disappear', deleted: 'disappear', save: 'be saved', saved: 'be saved'
 };
 
-function replaceNumbers(s) {
+function replaceNumbers(s, names) {
   return s.replace(/\b[a-z]+\b/g, (w, offset) => {
     if (!(w in HINGLISH_NUMBERS)) return w;
+    // "Kavya Das" is a person; "das" on its own is ten.
+    if (names && names.has(w)) return w;
     // "do not" is English.
     if (w === 'do' && /^ (?:not|i|we|you|it|they)\b/.test(s.slice(offset + 2))) return w;
     if (w === 'che' || w === 'char' || w === 'das' || w === 'sau' || w === 'ath') {
@@ -101,12 +103,12 @@ function splitComplement(text) {
   return [text, ''];
 }
 
-function convertClause(clauseIn) {
+function convertClause(clauseIn, names) {
   let c = clauseIn.trim();
   if (!c) return c;
   for (const [rx, to] of SPELLING) c = c.replace(rx, to);
   c = c.replace(TRAILING_AUX, '').replace(LEADING, '').trim();
-  c = replaceNumbers(c);
+  c = replaceNumbers(c, names);
 
   const idx = c.indexOf('chahiye');
   if (idx === -1) {
@@ -145,7 +147,7 @@ function convertClause(clauseIn) {
   // "<page> par jana/hona chahiye" -> I should be on <page>
   m = /^(.*?) (?:par|pe) (nahi )?(?:jana|pahunchna|pahuchna|aana|hona|rehna|land hona|redirect hona|navigate hona)$/.exec(body);
   if (m && /\b(?:page|screen|home|homepage|checkout|cart|login|signin|dashboard|profile|orders?|settings|tab)\b/.test(m[1])) {
-    return `i should ${m[2] ? 'not ' : ''}be on ${cleanSubject(m[1])}`;
+    return `i should ${m[2] ? 'not ' : ''}be on ${cleanSubject(m[1].replace(/^(?:mujhe|mujhko|mujhe ab|hume|humein|hamein|humko|hum|main|mai|user ko|user|ab) /, ''))}`;
   }
 
   // Increase / decrease / stay the same
@@ -229,15 +231,18 @@ function convertClause(clauseIn) {
   return `${cleanSubject(body)} should`;
 }
 
-/** Rewrite a (pre-processed, lower-case) Hinglish utterance into English. */
-export function hinglishToEnglish(input) {
+/**
+ * Rewrite a (pre-processed, lower-case) Hinglish utterance into English.
+ * `names`: words that were written with a capital letter in mid-sentence, which are never numbers.
+ */
+export function hinglishToEnglish(input, names) {
   const out = [];
   for (const part of input.split(/\s*(?:,|\blekin\b|\bmagar\b|\bpar(?:antu)?\b(?= (?:koi|yeh|ye|woh|wo) ))\s*/)) {
     if (!part) continue;
     // "A hona chahiye aur B hona chahiye" is two clauses; "name aur email khali hone chahiye" is one.
     const segs = part.split(/\s+aur\s+/);
-    if (segs.length > 1 && segs.every((x) => /chah/.test(x))) segs.forEach((x) => out.push(convertClause(x)));
-    else out.push(convertClause(part));
+    if (segs.length > 1 && segs.every((x) => /chah/.test(x))) segs.forEach((x) => out.push(convertClause(x, names)));
+    else out.push(convertClause(part, names));
   }
   return out.filter(Boolean).join(', ');
 }

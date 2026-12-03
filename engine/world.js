@@ -8,6 +8,9 @@
 
 const byTime = (a, b) => a.t - b.t || (a.seq ?? 0) - (b.seq ?? 0);
 
+/** What an element shows: a field's value, anything else's text. */
+const wordsOf = (d) => (d ? String(d.value !== undefined && d.value !== null ? d.value : d.text || '') : '');
+
 /** Index of the last item with item.t <= t, or -1. `arr` must be sorted by t. */
 function lastAtOrBefore(arr, t) {
   let lo = 0;
@@ -177,6 +180,8 @@ export class World {
         visibleAtEnd: visNow,
         goneAt: visNow ? null : goneAt,
         touched,
+        // Its words changed, as opposed to an attribute or a state.
+        textChanged: startVis && wordsOf(start) !== wordsOf(lastVisible),
         before: start
       });
     }

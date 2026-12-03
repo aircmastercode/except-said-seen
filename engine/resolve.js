@@ -9,7 +9,7 @@
 // choice was ambiguous, so the UI can ask and the report can say how the phrase was read.
 
 import { tokenize, stem, wordSimilarity, extractNumbers, soleNumber, squash } from './text.js';
-import { areSynonyms, TYPE_ROLES, KIND_ACCEPTS, ERROR_TEXT, SUCCESS_TEXT, TARGET_STOPWORDS } from './lexicon.js';
+import { areSynonyms, TYPE_ROLES, TYPE_NOUNS, KIND_ACCEPTS, ERROR_TEXT, SUCCESS_TEXT, TARGET_STOPWORDS } from './lexicon.js';
 import { isFormControl, isInteractive, isCheckable, isGeneratedId, shownText } from './describe.js';
 
 const ACCEPT = 0.5;       // minimum score to accept a match
@@ -42,6 +42,7 @@ function indexOf(d, aliasOf) {
   addTokens(strong, d.label);
   addTokens(strong, d.nameAttr);
   addTokens(strong, d.placeholder);
+  addTokens(strong, d.col);
   const t = squash(d.text || '');
   if (t && t.length <= 80) addTokens(text, t);
   addTokens(weak, d.cls);
@@ -137,6 +138,9 @@ function wantBonus(want, d) {
       if (extractNumbers(shown).length) return 0.04;
       return isFormControl(d) ? -0.02 : -0.12;
     case 'toggle': return isCheckable(d) ? 0.15 : -0.3;
+    case 'onoff': return isCheckable(d) || (d.st && (d.st.selectable || d.st.pressed)) ? 0.15 : isInteractive(d) ? -0.05 : -0.2;
+    case 'select': return isCheckable(d) || (d.st && (d.st.selectable || d.st.selected || d.st.pressed || d.st.current)) ? 0.12 : isInteractive(d) ? 0 : -0.1;
+    case 'expand': return d.st && (d.st.expandable || d.st.expanded) ? 0.15 : 0;
     case 'control': return isInteractive(d) ? 0.1 : -0.18;
     case 'field': return isFormControl(d) ? 0.12 : -0.05;
     case 'focus': return isInteractive(d) ? 0.08 : -0.1;
@@ -163,18 +167,41 @@ export function makeScene(elements, opt = {}) {
     return out;
   };
   const isAncestor = (a, b) => parentsOf(b).some((p) => p.eid === a.eid);
-  return { elements, byEid, parentsOf, isAncestor, aliasOf: opt.aliasOf, pointer: opt.pointer, last: opt.last, recent: opt.recent || new Set() };
+  let kids = null;
+  const childrenOf = (d) => {
+    if (!kids) {
+      kids = new Map();
+      for (const e of elements) {
+        if (e.p == null) continue;
+        if (!kids.has(e.p)) kids.set(e.p, []);
+        kids.get(e.p).push(e);
+      }
+    }
+    return kids.get(d.eid) || [];
+  };
+  return { elements, byEid, parentsOf, isAncestor, childrenOf, aliasOf: opt.aliasOf, pointer: opt.pointer, last: opt.last, recent: opt.recent || new Set() };
 }
 
 function related(scene, a, b) {
   return a.eid === b.eid || scene.isAncestor(a, b) || scene.isAncestor(b, a);
 }
 
-/** Score one element against a spoken target. Returns { score, heard }. */
+// "items left count", "number of unread": the word says a figure is meant; it is rarely part of
+// the element's own name.
+const MEASURE_WORDS = new Set(['count', 'counter', 'number', 'figure', 'amount', 'rate', 'percentage', 'percent', 'ratio', 'stat', 'statistic', 'metric', 'level', 'reading']);
+const hasMeasureWord = (target) => (target.allTokens || target.tokens || []).some((t) => MEASURE_WORDS.has(t)) &&
+  (target.allTokens || target.tokens || []).some((t) => !MEASURE_WORDS.has(t));
+
+/**
+ * Score one element against a spoken target. Returns { score, base, heard }.
+ * `lenient`: true accepts the place when nothing in it answers to the head word; 'measure'
+ * leaves measure words ("count") out of the name.
+ */
 export function scoreElement(target, d, scene, want, lenient = false) {
   const x = indexOf(d, scene.aliasOf);
   const parentIdx = scene.parentsOf(d).map((p) => indexOf(p, scene.aliasOf));
-  const notType = (t) => t !== target.typeWord && stem(t) !== target.typeWord;
+  const dropMeasure = lenient === 'measure';
+  const notType = (t) => t !== target.typeWord && stem(t) !== target.typeWord && !(dropMeasure && MEASURE_WORDS.has(t));
   const head = (target.tokens || []).filter(notType);
   const all = (target.allTokens || target.tokens || []).filter(notType);
   const heard = new Map();
@@ -194,9 +221,11 @@ export function scoreElement(target, d, scene, want, lenient = false) {
       const where = ctxCoverage(target.scopeTokens, x, parentIdx);
       const split = own.cov * (0.62 + 0.38 * where) * (0.75 + 0.25 * precisionOf(own.matched));
       // Something that answers only to the scope words is the place, not the thing in it.
-      if (own.cov < 0.5 && !lenient) base *= 0.8;
+      if (own.cov < 0.5 && lenient !== true) base *= 0.8;
       if (split > base) base = split;
     }
+    // Without its measure word the match is a guess, and only something showing a figure will do.
+    if (dropMeasure) base = extractNumbers(shownText(d)).length ? base * 0.85 : 0;
   }
   if (base <= 0) return { score: 0, base: 0, heard };
 
@@ -261,6 +290,17 @@ export function resolve(target, scene, { want } = {}) {
   rank(false);
   // "price of filter coffee" on a page where nothing is called a price: fall back to the place.
   if ((!scored.length || scored[0].score < ACCEPT) && target.scopeTokens && target.scopeTokens.length) rank(true);
+  // "items left count" on a page where nothing is called a count: the figure shown for "items left".
+  if ((!scored.length || scored[0].score < ACCEPT) && hasMeasureWord(target)) rank('measure');
+
+  // "The heading" with nothing else said is the page's main heading, not every heading on it.
+  const typeOnly = !(target.allTokens || target.tokens || []).some((t) => t !== target.typeWord && stem(t) !== target.typeWord);
+  if (typeOnly && target.typeHint === 'heading' && !target.ordinal && scored.length > 1) {
+    const top = Math.min(...scored.map((s) => s.d.level || 9));
+    scored = scored.filter((s) => (s.d.level || 9) === top);
+  }
+  // A row that only labels the columns is never "the first row" or "a row".
+  if (scored.some((s) => !isHeaderRow(s.d, scene))) scored = scored.filter((s) => !isHeaderRow(s.d, scene));
   if (!scored.length || scored[0].score < ACCEPT) {
     const near = [...scored, ...close].sort((a, b) => b.score - a.score).slice(0, 3).map((s) => s.d);
     return { ...empty, near };
@@ -338,10 +378,32 @@ const ROLE_FOR_KIND = {
   tooltip: /^tooltip$/, menu: /^(?:menu|listbox)$/, spinner: /^progressbar$/, error: /^alert$/, success: /^status$/
 };
 
-/** 0 = not that kind; 1 = the markup says so; lower = inferred from the wording. */
+// A dialog that asks ("Delete user? This cannot be undone.") is a question, not a report.
+const ASKS = /\?|\bare you sure\b|\bcan(?:not|'t| not) be undone\b|\bdo you (?:really )?want\b|\bwould you like\b/i;
+// Things that show a status, a name or a value in place: never "a message", whatever their class.
+const NOT_A_MESSAGE_TAG = /^(?:output|td|th|tr|option|label|legend|summary|h[1-6]|nav|table|form)$/;
+
+/** Could this element be a message (an error, a confirmation, a toast) at all? */
+function couldBeMessage(d) {
+  const live = /^(?:alert|status|alertdialog)$/.test(d.role || '') && d.tag !== 'output';
+  if (live) return /\p{L}/u.test(shownText(d) || d.name || '');
+  if (isInteractive(d) || NOT_A_MESSAGE_TAG.test(d.tag || '') || d.col || /^(?:cell|gridcell|row|heading|columnheader)$/.test(d.role || '')) return false;
+  if ((d.kinds || []).includes('badge')) return false;
+  // A list item is a message only when it is marked as one (a toast in a list of toasts).
+  if (d.tag === 'li' && !(d.kinds || []).includes('toast')) return false;
+  // A message is words. "3" on a notification bell is a count.
+  return /\p{L}/u.test(shownText(d) || d.name || '');
+}
+
+/**
+ * 0 = not that kind; 1 = the markup says so; lower = inferred from the wording.
+ * `recent`: its words appeared or changed after the action being judged.
+ */
 export function kindStrength(d, kind, { recent = false } = {}) {
   const accepts = KIND_ACCEPTS[kind] || [kind];
   const kinds = d.kinds || [];
+  const message = kind === 'error' || kind === 'success' || kind === 'toast';
+  if (message && !couldBeMessage(d)) return 0;
   if (kinds.some((k) => accepts.includes(k))) {
     if ((kind === 'error' && kinds.includes('success')) || (kind === 'success' && kinds.includes('error'))) return 0;
     return 1;
@@ -352,11 +414,13 @@ export function kindStrength(d, kind, { recent = false } = {}) {
     const opposite = kind === 'error' ? 'success' : 'error';
     const text = squash(d.text || '');
     if (!text || kinds.includes(opposite)) return 0;
+    const dialog = kinds.includes('dialog') || /^(?:dialog|alertdialog)$/.test(d.role || '') || d.tag === 'dialog';
+    if (dialog && ASKS.test(text)) return 0;
     const messagey = kinds.some((k) => MESSAGE_KINDS.includes(k)) || /^(?:alert|status|alertdialog)$/.test(d.role || '');
     if (messagey && mine.test(text) && !theirs.test(text)) return 0.8;
     if (messagey && mine.test(text)) return 0.6;
     // Plain text that newly appeared and reads like an error/success.
-    if (recent && text.length <= 160 && mine.test(text) && !theirs.test(text) && !isInteractive(d)) return 0.55;
+    if (recent && text.length <= 160 && mine.test(text) && !theirs.test(text) && !ASKS.test(text)) return 0.55;
     if (kind === 'error' && d.st && d.st.invalid && text) return 0.5;
   }
   return 0;
@@ -373,10 +437,19 @@ export function findKind(target, entries, scene, textTest) {
   const words = [...rest, ...scope];
   for (const e of entries) {
     const d = e.desc;
-    const recent = e.appearedAt !== null || e.touched;
+    // Its words are new: it appeared, or what it says changed. A group of controls whose
+    // attributes changed (a pressed filter button) is not new words.
+    const fresh = e.appearedAt !== null || Boolean(e.textChanged);
+    const recent = fresh && !scene.elements.some((o) => o.p === d.eid && isInteractive(o));
     const strength = kindStrength(d, target.kindOf, { recent });
     if (!strength) continue;
     if (textTest && !textTest(d)) continue;
+    // Something that was already there and has not changed is a message only if the markup
+    // says so or it reads like one: a lone "Failed" in a list is a status.
+    if (/^(?:error|success|toast)$/.test(target.kindOf) && !fresh) {
+      const explicit = /^(?:alert|status|alertdialog)$/.test(d.role || '') || (d.kinds || []).some((k) => k === 'toast' || k === 'dialog');
+      if (!explicit && squash(shownText(d)).split(' ').length < 2) continue;
+    }
     let score = strength + (e.appearedAt !== null ? 0.3 : 0) + (e.visibleAtEnd ? 0.05 : 0);
     // The message is the element that carries the words - not the close button inside it,
     // the icon beside it, or the field it is about.
@@ -479,21 +552,33 @@ export function isCollectionLike(d) {
   return [...wordsOf(d.cls), ...wordsOf(d.testid)].some((w) => COLLECTION_WORDS.test(w));
 }
 
-function signature(d) {
-  const cls = squash(String(d.cls || '').replace(STATE_CLASS, ' ')).split(' ').filter(Boolean).sort().join('.');
-  // Only the leading word of a test id says what kind of thing it is; the rest names the instance.
-  const family = String(d.testid || '').split(/[-_.:\s]|(?<=\D)(?=\d)/)[0].toLowerCase();
-  return `${d.tag}|${d.role || ''}|${cls}|${family}`;
+const isSemanticItem = (d) => /^(?:listitem|row|option|article|menuitem|treeitem)$/.test(d.role || '') || /^(?:li|tr|article|option)$/.test(d.tag || '');
+const classesOf = (d) => squash(String(d.cls || '').replace(STATE_CLASS, ' ')).split(' ').filter(Boolean);
+// Only the leading word of a test id says what kind of thing it is; the rest names the instance.
+const familyOf = (d) => String(d.testid || '').split(/[-_.:\s]|(?<=\D)(?=\d)/)[0].toLowerCase();
+
+/** Are these two the same kind of thing: two rows, two cards, two tasks (one of them done)? */
+function sameKind(a, b) {
+  if (a.d.tag !== b.d.tag || (a.d.role || '') !== (b.d.role || '') || a.family !== b.family) return false;
+  // The rows of one table and the items of one list are alike whatever state each is in.
+  if (a.semantic && a.d.p != null && a.d.p === b.d.p) return true;
+  if (!a.cls.length && !b.cls.length) return !a.semantic || a.d.p === b.d.p;
+  let shared = 0;
+  for (const c of a.cls) if (b.cls.includes(c)) shared += 1;
+  if (!shared) return false;
+  // One is the other with a modifier added ("todo", "todo completed"), or they share most classes.
+  if (shared === a.cls.length || shared === b.cls.length) return true;
+  return shared / (a.cls.length + b.cls.length - shared) >= 0.6;
 }
 
 function groupBySignature(list) {
-  const groups = new Map();
+  const groups = [];
   for (const d of list) {
-    const key = signature(d);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(d);
+    const x = { d, cls: classesOf(d), family: familyOf(d), semantic: isSemanticItem(d) };
+    const home = groups.find((g) => g.some((o) => sameKind(o, x)));
+    if (home) home.push(x); else groups.push([x]);
   }
-  return [...groups.values()];
+  return groups.map((g) => g.map((x) => x.d));
 }
 
 /**
@@ -508,7 +593,16 @@ export function resolveGroup(target, scene) {
   let container = null;
   let scopeLabel = '';
   if (scopeTarget) {
-    const r = resolve(scopeTarget, makeSceneLike(scene, visible));
+    // "In the table", "in the list": the place is named by what it is. With several, the one
+    // that answers to the noun being counted ("users" in the Users table).
+    const lastWord = String(target.scope).split(' ').pop() || '';
+    const typeWord = TYPE_NOUNS[lastWord] ? lastWord : TYPE_NOUNS[stem(lastWord)] ? stem(lastWord) : null;
+    let r = typeWord ? resolve({ ...scopeTarget, typeHint: TYPE_NOUNS[typeWord], typeWord }, makeSceneLike(scene, visible)) : { el: null };
+    if (r.el && r.ambiguous.length) {
+      const fits = [r.el, ...r.ambiguous].find((d) => scoreElement(headTarget, d, scene).base >= NAME_FLOOR);
+      if (fits) r = { ...r, el: fits, ambiguous: [] };
+    }
+    if (!r.el) r = resolve(scopeTarget, makeSceneLike(scene, visible));
     // Prefer a region over the button that opens it ("cart" the panel, not "cart" the icon),
     // and something that holds other elements over a bare label.
     if (r.el) {
@@ -527,6 +621,37 @@ export function resolveGroup(target, scene) {
   return scopeLabel && found.container === container ? { ...found, scopeLabel } : found;
 }
 
+/** A row that only labels the columns of a table. */
+export function isHeaderRow(d, scene) {
+  if (d.hdr) return true;
+  if (!(d.tag === 'tr' || d.role === 'row')) return false;
+  const cells = scene.childrenOf(d);
+  return cells.length > 0 && cells.every((c) => c.role === 'columnheader');
+}
+
+/**
+ * The repeated things a container holds: the rows of a table, the items of a list, the cards
+ * of a grid. Looks through wrappers (a <tbody>, a scroll area) but never inside an item.
+ */
+export function itemsOf(container, scene) {
+  const found = [];
+  const visit = (parent, depth) => {
+    for (const c of scene.childrenOf(parent)) {
+      if (!c.vis || isHeaderRow(c, scene)) continue;
+      found.push(c);
+      if (!isItemLike(c) && depth < 3) visit(c, depth + 1);
+    }
+  };
+  visit(container, 1);
+  const groups = groupBySignature(found);
+  const items = groups.filter((g) => g.every(isItemLike));
+  const pool = items.length ? items : groups.filter((g) => g.length > 1);
+  // The first group found is the outermost; among equals it is the one to count.
+  let best = [];
+  for (const g of pool) if (g.length > best.length) best = g;
+  return best;
+}
+
 function countIn(target, scene, visible, headTarget, scopeTarget, container) {
   const inScope = (d) => {
     if (!scopeTarget) return true;
@@ -536,40 +661,54 @@ function countIn(target, scene, visible, headTarget, scopeTarget, container) {
     return ctxCoverage(scopeTarget.tokens, x, parents) >= 0.6;
   };
 
-  // 1. Elements whose own names match the head noun.
+  // What answers to the noun, in the place that was named.
   const matches = [];
   for (const d of visible) {
+    if (isHeaderRow(d, scene)) continue;
     const { score, base } = scoreElement(headTarget, d, scene);
     if (score >= ACCEPT && base >= NAME_FLOOR && inScope(d)) matches.push({ d, score });
   }
-  if (matches.length) {
-    const groups = groupBySignature(matches.map((m) => m.d));
-    const scoreOf = new Map(matches.map((m) => [m.d.eid, m.score]));
-    let best = null;
-    for (const g of groups) {
-      const avg = g.reduce((s, d) => s + scoreOf.get(d.eid), 0) / g.length;
-      // Outermost repeated, item-like group wins: the cards, not the titles inside them.
-      const nested = groups.some((o) => o !== g && g.every((d) => o.some((od) => scene.isAncestor(od, d))));
-      const rank = avg + (g.every(isItemLike) ? 0.25 : 0) + (g.length > 1 ? 0.1 : 0) - (nested ? 0.2 : 0) - (g.every(isInteractive) && !g.every(isItemLike) ? 0.1 : 0);
-      if (!best || rank > best.rank) best = { g, rank };
+  const scoreOf = new Map(matches.map((m) => [m.d.eid, m.score]));
+  const avg = (g) => g.reduce((sum, d) => sum + (scoreOf.get(d.eid) || 0), 0) / g.length;
+
+  // The ways the noun can be counted.
+  const sets = [];
+  // The things themselves: repeated, item-like elements that answer to the noun (rows marked "task").
+  const things = matches.map((m) => m.d).filter((d) => isItemLike(d) && !isCollectionLike(d));
+  for (const g of groupBySignature(things)) sets.push({ members: g, via: 'elements', rank: avg(g) + (g.length > 1 ? 0.1 : 0) });
+  // Or what holds them: a table, list or grid that answers to the noun (the "Users" table).
+  for (const m of matches) {
+    if (!isCollectionLike(m.d)) continue;
+    const items = itemsOf(m.d, scene);
+    // With nothing in it, it is an empty list only if it shows nothing or says it is empty.
+    // "2 items left" is a line that states a number, not a list with no items.
+    if (!items.length) {
+      const says = shownText(m.d);
+      if (says && countFromText(target, [m.d])) continue;
+      if (says && !/\b(?:empty|no (?:items|results|data|records|entries|matches)|nothing|0 (?:items|results))\b/i.test(says) && says.length < 200) continue;
     }
-    const g = best.g;
-    // A single matching container ("the results list") is counted by its repeated children.
-    if (g.length === 1 && !isItemLike(g[0])) {
-      const kids = repeatedChildren(g[0], scene, visible);
-      if (kids.length) return { count: kids.length, members: kids, via: 'children', container: g[0] };
-      const asText = countFromText(target, [g[0]]);
-      if (asText) return asText;
-      // "product-grid" with nothing in it is an empty grid, not one product.
-      if (isCollectionLike(g[0]) && !container) return { count: 0, members: [], via: 'children', container: g[0] };
-    } else {
-      return { count: g.length, members: g, via: 'elements', container: container || undefined };
+    sets.push({ members: items, via: 'children', holder: m.d, rank: m.score + 0.05 });
+  }
+  if (sets.length) {
+    // The outermost things win: the cards, not the titles inside them.
+    for (const set of sets) {
+      const inner = set.members.length && sets.some((o) => o !== set && o.members.length && set.members.every((d) => o.members.some((od) => scene.isAncestor(od, d))));
+      if (inner) set.rank -= 0.2;
     }
+    sets.sort((x, y) => y.rank - x.rank || y.members.length - x.members.length);
+    const best = sets[0];
+    const key = (set) => set.members.map((d) => d.eid).sort().join(',');
+    // Two equally good ways of counting that disagree: say so rather than pick one.
+    const rival = sets.find((o) => o !== best && best.rank - o.rank < 0.05 && o.members.length !== best.members.length && key(o) !== key(best));
+    return {
+      count: best.members.length, members: best.members, via: best.via, container: best.holder || container || undefined,
+      rival: rival ? { count: rival.members.length, members: rival.members } : undefined
+    };
   }
 
-  // 2. Nothing is named that, but the scope exists: count its repeated children.
+  // Nothing answers to the noun, but the place that was named exists: count what it holds.
   if (container) {
-    const kids = repeatedChildren(container, scene, visible);
+    const kids = itemsOf(container, scene);
     if (kids.length) return { count: kids.length, members: kids, via: 'children', container };
     const asText = countFromText(target, [container, ...visible.filter((d) => scene.isAncestor(container, d))]);
     if (asText) return { ...asText, container };
@@ -579,32 +718,25 @@ function countIn(target, scene, visible, headTarget, scopeTarget, container) {
     return { count: 0, members: [], via: 'children', container };
   }
 
-  // 3. A sentence on the page that states the number: "3 results", "Showing 12 products".
-  const asText = countFromText(target, visible);
-  if (asText) return asText;
-  return { count: matches.length ? matches.length : null, members: matches.map((m) => m.d), via: matches.length ? 'elements' : 'none' };
+  // Other elements that answer to the noun. One whose text states a number ("3 results") is read;
+  // several of one kind are counted; a mixed bag of unrelated elements is not a count of anything.
+  const others = groupBySignature(matches.map((m) => m.d));
+  const stated = countFromText(target, matches.map((m) => m.d)) || countFromText(target, visible);
+  if (stated) return stated;
+  if (others.length === 1) return { count: others[0].length, members: others[0], via: 'elements' };
+  if (others.length > 1) {
+    const ranked = others.map((g) => ({ g, rank: avg(g) + (g.length > 1 ? 0.1 : 0) })).sort((x, y) => y.rank - x.rank);
+    if (ranked[0].rank - ranked[1].rank >= 0.15) return { count: ranked[0].g.length, members: ranked[0].g, via: 'elements' };
+  }
+  return { count: null, members: [], via: 'none' };
 }
 
 function makeSceneLike(scene, elements) {
   return { ...scene, elements };
 }
 
-function repeatedChildren(container, scene, visible) {
-  // Direct children first, then grandchildren (a <ul> inside the container).
-  for (const depth of [1, 2]) {
-    const kids = visible.filter((d) => {
-      const parents = scene.parentsOf(d);
-      return parents[depth - 1] && parents[depth - 1].eid === container.eid;
-    });
-    const groups = groupBySignature(kids).filter((g) => g.length > 1 || g.every(isItemLike));
-    const itemGroups = groups.filter((g) => g.every(isItemLike));
-    const pool = itemGroups.length ? itemGroups : groups.filter((g) => g.length > 1);
-    if (pool.length) return pool.sort((a, b) => b.length - a.length)[0];
-  }
-  return [];
-}
-
-function countFromText(target, elements) {
+/** A figure the page states for a noun: "3 results", "2 items left", "Showing 12 products". */
+export function countFromText(target, elements) {
   const words = (target.headTokens || target.tokens || []).map((t) => stem(t));
   if (!words.length) return null;
   for (const d of elements) {
@@ -619,4 +751,15 @@ function countFromText(target, elements) {
   return null;
 }
 
-export { ACCEPT };
+/** How fully an element's own names and words cover a list of spoken words, in [0, 1]. */
+export function nameCoverage(tokens, d, scene) {
+  return coverage(tokens, indexOf(d, scene.aliasOf), []).cov;
+}
+
+/** Every sequence of words the element goes by: what it says, and what it is called in the markup. */
+export function wordSequences(d) {
+  return [shownText(d), d.name, d.label, d.testid, isGeneratedId(d.id) ? '' : d.id, d.placeholder, d.nameAttr]
+    .filter(Boolean).map((v) => tokenize(v)).filter((w) => w.length);
+}
+
+export { ACCEPT, NAME_FLOOR, isItemLike };
