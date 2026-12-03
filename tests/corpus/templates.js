@@ -330,12 +330,17 @@ const COUNT_ZERO = {
   'there are no': (N) => `there are no ${N}`
 };
 
-/** @param {{ N: string[], c: number, w: number, C?: string[] }} f  nouns, the true count, a wrong count, containers */
+/**
+ * @param {{ N: string[], c: number, w: number, C?: string[], total?: boolean }} f
+ *   nouns, the true count, a wrong count, containers. total: false where the page shows a figure
+ *   it calls a total, which is then what "the total number of ..." means.
+ */
 export function countCases(f) {
   const list = [];
   f.N.forEach((N, ni) => {
     for (const [id, make] of Object.entries(COUNT)) {
       if (ni > 0 && hash(id + N) % 3 !== 0) continue;
+      if (id === 'total number of' && f.total === false) continue;
       out(list, 'count', id, make(N, f.c), 'match');
       out(list, 'count', id, make(N, f.w), 'mismatch');
     }

@@ -283,7 +283,7 @@ export const TARGET_STOPWORDS = new Set([
   'current', 'currently', 'whole', 'entire', 'any', 'some', 'all', 'each', 'every', 'new', 'same', 'one',
   'value', 'content', 'contents', 'element', 'thing', 'things', 'stuff', 'inside', 'within', 'under', 'above',
   'below', 'near', 'next', 'beside', 'top', 'bottom', 'left', 'right', 'side', 'part', 'little', 'small', 'big',
-  'main', 'which', 'what', 'where', 'displayed', 'shown', 'showing', 'visible', 'now', 'also', 'just', 'still'
+  'main', 'which', 'what', 'where', 'displayed', 'shown', 'showing', 'visible', 'now', 'also', 'just', 'still', 'zposs'
 ]);
 
 // ---------------------------------------------------------------------------

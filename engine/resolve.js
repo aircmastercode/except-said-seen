@@ -182,6 +182,13 @@ export function makeScene(elements, opt = {}) {
   return { elements, byEid, parentsOf, isAncestor, childrenOf, aliasOf: opt.aliasOf, pointer: opt.pointer, last: opt.last, recent: opt.recent || new Set() };
 }
 
+const LAST_ITEM = new WeakMap();
+/** The row, card or list item that holds the element last used, if it is in one. */
+function lastItemOf(scene) {
+  if (!LAST_ITEM.has(scene)) LAST_ITEM.set(scene, scene.parentsOf(scene.last).find((p) => isItemLike(p)) || null);
+  return LAST_ITEM.get(scene);
+}
+
 function related(scene, a, b) {
   return a.eid === b.eid || scene.isAncestor(a, b) || scene.isAncestor(b, a);
 }
@@ -230,6 +237,10 @@ export function scoreElement(target, d, scene, want, lenient = false) {
   if (base <= 0) return { score: 0, base: 0, heard };
 
   let score = base + typeBonus(target, d) + wantBonus(want, d);
+  if (target.soft && target.soft.length) {
+    const mine = [x.strong, x.text, x.weak];
+    score += 0.08 * target.soft.filter((q) => mine.some((set) => bestIn(q, set, 1).score >= 0.9)).length / target.soft.length;
+  }
   if (!d.vis) score -= 0.2;
   if (scene.recent.has(d.eid)) score += 0.04;
   if (scene.pointer && related(scene, scene.pointer, d)) score += 0.06;
@@ -274,6 +285,15 @@ export function resolve(target, scene, { want } = {}) {
     if (!hasWords) return empty;
   }
 
+  // "Last saved", "first name": if something is called exactly that, the word is part of its
+  // name and not a position in a list.
+  if (target.ordinal && target.asName) {
+    const words = tokenize(target.asName).filter((t) => !TARGET_STOPWORDS.has(t));
+    const called = resolve({ phrase: target.asName, tokens: words, allTokens: words, typeHint: target.typeHint, typeWord: target.typeWord }, scene, { want });
+    const own = words.filter((t) => t !== target.typeWord && stem(t) !== target.typeWord);
+    if (called.el && own.length > 1 && nameCoverage(own, called.el, scene) >= 0.95) return { ...called, asName: true };
+  }
+
   let scored = [];
   const heardAll = new Map();
   let close = [];
@@ -308,6 +328,15 @@ export function resolve(target, scene, { want } = {}) {
 
   // Ordinals pick among the group of similar matches, in reading order.
   if (target.ordinal) {
+    // "The first user", "the last task": the nth of the things that are counted under that name
+    // (the rows of the Users table, not the link, the heading and the table called "Users").
+    const counted = resolveGroup({ ...target, ordinal: undefined }, scene);
+    if (counted.members.length && (counted.via === 'elements' || counted.via === 'children')) {
+      const list = [...counted.members].sort(byPosition);
+      const nth = target.ordinal === -1 ? list[list.length - 1] : list[target.ordinal - 1];
+      if (!nth) return { ...empty, near: list.slice(0, 3), via: 'ordinal-out-of-range', groupSize: list.length };
+      return { ...empty, el: nth, score: 1, via: 'ordinal', group: list };
+    }
     let group = scored.filter((s) => s.score >= Math.max(ACCEPT, scored[0].score - 0.15)).map((s) => s.d);
     // "The first product" is one of the cards, not the grid that holds them.
     const items = group.filter(isItemLike);
@@ -321,6 +350,13 @@ export function resolve(target, scene, { want } = {}) {
   }
 
   let top = scored[0];
+  // A <label> is the name of its field. Asked what "the language" says, or what state it is in,
+  // the answer is the field's - unless the label itself was asked for.
+  if (top.d.tag === 'label' && !/^(?:label|text|caption)$/.test(target.typeWord || '')) {
+    const said = squash(top.d.text || '').toLowerCase();
+    const field = scored.find((s) => isFormControl(s.d) && s.score >= ACCEPT && [s.d.label, s.d.name].some((v) => v && squash(v).toLowerCase() === said));
+    if (field) top = field;
+  }
   // Nested matches (a row and the value inside it) are the same answer, not an ambiguity:
   // prefer the innermost element that still carries what we want to read.
   const rivals = [];
@@ -335,6 +371,19 @@ export function resolve(target, scene, { want } = {}) {
     }
     rivals.push(s);
   }
+  // Several of the same kind answer equally (a price on every card, a status in every row): the
+  // one in the row or card that was just used is the one that was meant.
+  let via = 'name';
+  if (rivals.length && scene.last) {
+    const item = lastItemOf(scene);
+    const all = [top, ...rivals];
+    const inside = item ? all.filter((s) => scene.isAncestor(item, s.d)) : [];
+    if (inside.length === 1 && all.every((s) => s === inside[0] || sameKindOf(s.d, inside[0].d))) {
+      top = inside[0];
+      rivals.length = 0;
+      via = 'context';
+    }
+  }
   for (const [k, v] of top.heard) heardAll.set(k, v);
   return {
     el: top.d,
@@ -342,7 +391,7 @@ export function resolve(target, scene, { want } = {}) {
     ambiguous: rivals.slice(0, 4).map((s) => s.d),
     near: [],
     heard: heardAll,
-    via: 'name',
+    via,
     group: target.quant === 'all' ? scored.filter((s) => s.score >= Math.max(ACCEPT, top.score - 0.12)).map((s) => s.d).sort(byPosition) : undefined
   };
 }
@@ -355,9 +404,13 @@ export function alternatives(target, scene, chosen, { want, margin = 0.15, limit
   if (!target || target.deictic || target.ordinal) return [];
   const named = (target.allTokens || target.tokens || []).some((t) => t !== target.typeWord && stem(t) !== target.typeWord);
   if (!named) return [];
+  // "The role dropdown" can only be a dropdown: a table cell under "Role" does not stand in for it.
+  const roles = TYPE_ROLES[target.typeHint];
+  const ofType = (d) => !roles || roles.includes(d.role) || (target.typeHint === 'textbox' && isFormControl(d));
   const fits = [];
   let top = 0;
   for (const d of scene.elements) {
+    if (!ofType(d)) continue;
     const { score, base } = scoreElement(target, d, scene, want);
     if (base < NAME_FLOOR || score < ACCEPT) continue;
     if (score > top) top = score;
@@ -649,6 +702,12 @@ export function itemsOf(container, scene) {
   // The first group found is the outermost; among equals it is the one to count.
   let best = [];
   for (const g of pool) if (g.length > best.length) best = g;
+  // A single row that only says there is nothing ("No tasks yet") is not a task.
+  if (best.length === 1) {
+    const only = best[0];
+    const says = shownText(only);
+    if (/(?:^|[\s_-])(?:empty|placeholder|no-?results?|no-?data|none)(?:$|[\s_-])/i.test(only.cls || '') || (says.split(' ').length <= 8 && /^(?:no |nothing\b|there (?:is|are) no\b|you (?:have|do not have) no\b)/i.test(says))) return [];
+  }
   return best;
 }
 
@@ -674,7 +733,7 @@ function countIn(target, scene, visible, headTarget, scopeTarget, container) {
   // The ways the noun can be counted.
   const sets = [];
   // The things themselves: repeated, item-like elements that answer to the noun (rows marked "task").
-  const things = matches.map((m) => m.d).filter((d) => isItemLike(d) && !isCollectionLike(d));
+  const things = matches.map((m) => m.d).filter((d) => isItemLike(d) && !isCollectionLike(d) && !isInteractive(d));
   for (const g of groupBySignature(things)) sets.push({ members: g, via: 'elements', rank: avg(g) + (g.length > 1 ? 0.1 : 0) });
   // Or what holds them: a table, list or grid that answers to the noun (the "Users" table).
   for (const m of matches) {
@@ -682,7 +741,8 @@ function countIn(target, scene, visible, headTarget, scopeTarget, container) {
     const items = itemsOf(m.d, scene);
     // With nothing in it, it is an empty list only if it shows nothing or says it is empty.
     // "2 items left" is a line that states a number, not a list with no items.
-    if (!items.length) {
+    const listOrTable = /^(?:list|table|grid|listbox|rowgroup|tree|feed)$/.test(m.d.role || '') || /^(?:ul|ol|table|tbody)$/.test(m.d.tag || '');
+    if (!items.length && !listOrTable) {
       const says = shownText(m.d);
       if (says && countFromText(target, [m.d])) continue;
       if (says && !/\b(?:empty|no (?:items|results|data|records|entries|matches)|nothing|0 (?:items|results))\b/i.test(says) && says.length < 200) continue;
@@ -742,6 +802,8 @@ export function countFromText(target, elements) {
   for (const d of elements) {
     const text = shownText(d).toLowerCase();
     if (!text || text.length > 200) continue;
+    // "Total users 12 Active today 7" is several figures run together, not "12 active".
+    if (extractNumbers(text).length !== 1) continue;
     const m = /(\d+)\s+([a-z]+)/g;
     let hit;
     while ((hit = m.exec(text))) {
@@ -749,6 +811,18 @@ export function countFromText(target, elements) {
     }
   }
   return null;
+}
+
+/** Are these two the same kind of thing in the same kind of place: two status cells, two prices on two cards? */
+export function sameKindOf(a, b) {
+  const wrap = (d) => ({ d, cls: classesOf(d), family: familyOf(d), semantic: isSemanticItem(d) });
+  return (a.col || '') === (b.col || '') && sameKind(wrap(a), wrap(b));
+}
+
+/** Every word an element answers to: what it says, what it is called, and where it sits. */
+export function allWordsOf(d, scene) {
+  const x = indexOf(d, scene.aliasOf);
+  return new Set([...x.strong, ...x.text, ...x.weak, ...x.ctx, ...x.alias, ...tokenize(shownText(d))]);
 }
 
 /** How fully an element's own names and words cover a list of spoken words, in [0, 1]. */
@@ -762,4 +836,4 @@ export function wordSequences(d) {
     .filter(Boolean).map((v) => tokenize(v)).filter((w) => w.length);
 }
 
-export { ACCEPT, NAME_FLOOR, isItemLike };
+export { ACCEPT, NAME_FLOOR, TIE, isItemLike };

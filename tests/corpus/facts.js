@@ -49,7 +49,7 @@ const admin = [
     state(['show inactive switch', 'show inactive toggle', 'show inactive'], OFF),
     state(['advanced filters', 'advanced filters section'], COLLAPSED),
     state(['search field', 'search box', 'search users field'], EMPTY),
-    countCases({ N: ['users', 'rows', 'user rows'], c: 5, w: 6, C: ['table', 'users table'] }),
+    countCases({ N: ['users', 'rows', 'user rows'], c: 5, w: 6, C: ['table', 'users table'], total: false }),
     seeCases({ yes: ['Bilal Khan', 'Esha Gupta', 'Dev Patel', 'the add user button', 'the search box', 'showing 1 to 5 of 12', 'page 1 of 3'],
       no: ['Lalit Jain', 'Jai Singh', 'Gita Nair', 'a dialog', 'an error message', 'showing 6 to 10 of 12', 'no users match your filters', 'the only admins checkbox'] }),
     pageCases({ on: ['admin', 'users'], off: ['settings', 'login', 'tasks'], title: 'Users - Ledger Admin', titleWord: 'Ledger', wrongTitle: 'Settings' }),
@@ -65,7 +65,7 @@ const admin = [
     state(['previous button'], ENABLED),
     state(['next button'], ENABLED),
     textCases({ L: ['first user', 'first row'], t: ['Farhan Ali'], u: ['Asha Rao'], only: ['should be', 'should say', 'is'] }),
-    countCases({ N: ['users', 'rows'], c: 5, w: 4 }),
+    countCases({ N: ['users', 'rows'], c: 5, w: 4, total: false }),
     seeCases({ yes: ['Gita Nair', 'Jai Singh', 'showing 6 to 10 of 12', 'page 2 of 3'], no: ['Bilal Khan', 'Lalit Jain', 'showing 1 to 5 of 12', 'page 1 of 3'] }),
     pageCases({ on: ['admin'], off: ['settings'], moved: false })),
 
@@ -74,7 +74,7 @@ const admin = [
     state(['previous button'], DISABLED)),
 
   ...at('admin', 'search-sha',
-    countCases({ N: ['users', 'rows'], c: 3, w: 5, C: ['table'] }),
+    countCases({ N: ['users', 'rows'], c: 3, w: 5, C: ['table'], total: false }),
     state(['next button'], DISABLED),
     state(['search field', 'search box'], FILLED),
     textCases({ L: ['search field', 'search box'], t: ['sha'], u: ['xyz'], only: ['should say', 'should contain', 'should be', 'should have the text'] }),
@@ -82,16 +82,16 @@ const admin = [
     seeCases({ yes: ['Esha Gupta', 'Isha Roy', 'showing 1 to 3 of 3'], no: ['Bilal Khan', 'Dev Patel', 'no users match your filters'] })),
 
   ...at('admin', 'search-none',
-    countCases({ N: ['users', 'rows'], c: 0, w: 2 }),
+    countCases({ N: ['users', 'rows'], c: 0, w: 2, total: false }),
     seeCases({ yes: ['no users match your filters', 'showing 0 of 0'], no: ['Esha Gupta', 'Bilal Khan'] })),
 
   ...at('admin', 'role-admin',
-    countCases({ N: ['users', 'rows'], c: 3, w: 12 }),
+    countCases({ N: ['users', 'rows'], c: 3, w: 7, total: false }),
     textCases({ L: ['role filter', 'role dropdown'], t: ['Admin'], u: ['Editor'], only: ['should say', 'should be', 'should show', 'should be set to', 'is'] }),
     seeCases({ yes: ['Farhan Ali', 'Lalit Jain'], no: ['Bilal Khan', 'Dev Patel'] })),
 
   ...at('admin', 'tab-suspended',
-    countCases({ N: ['users', 'rows'], c: 2, w: 3 }),
+    countCases({ N: ['users', 'rows'], c: 2, w: 3, total: false }),
     state(['suspended tab'], SELECTED),
     state(['all tab'], UNSELECTED),
     seeCases({ yes: ['Chitra Iyer', 'Hari Menon'], no: ['Dev Patel', 'Bilal Khan'] })),

@@ -39,7 +39,7 @@ const TABLE = [
   ["the name field should contain Tanush", "text contains \"Tanush\" @name field"],
   ["quantity of masala chai should be 2", "text eq 2 @quantity in masala chai"],
   ["the first item should be masala chai", "text equals \"masala chai\" @item #1"],
-  ["the second item's price should be 150", "text eq 150 @item price #2"],
+  ["the second item's price should be 150", "text eq 150 @price in item #2"],
   ["the first inventory item price should be 7.99", "text eq 7.99 @inventory item price #1"],
   ["the terms checkbox should be checked", "state checked @terms checkbox"],
   ["the terms and conditions checkbox should be checked", "state checked @terms and conditions checkbox"],

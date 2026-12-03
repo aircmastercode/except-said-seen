@@ -34,7 +34,7 @@ const SPELLING = [
   [/\b(?:niche)\b/g, 'neeche']
 ];
 
-const LEADING = /^(?:(?:mujhe|mujhko|hume|humein|humko|hamein|yahan|yaha|yahaan|abhi|ab|toh|phir|aur|bhi|ki|iske baad|uske baad|is time|is waqt) )+/;
+const LEADING = /^(?:(?:mujhe|mujhko|hume|humein|humko|hamein|yahan|yaha|yahaan|abhi|ab|toh|to|phir|fir|aur|bhi|ki|iske baad|uske baad|is time|is waqt|okay so|ok so|okay|ok|so|and then|and|well|alright|right|yeah so|yeah|um+|uh+|hmm+|also|now|then|haan|acha|accha|achha|theek hai|thik hai|dekho|basically|actually),? )+/;
 const TRAILING_AUX = / (?:tha|thi|the|hai|hain|ho|na|yaar|bhai)$/;
 
 // English verb + "hona": "disable hona chahiye" = "should be disabled".

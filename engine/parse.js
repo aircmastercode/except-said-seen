@@ -31,7 +31,21 @@ const CONTRACTIONS = [
   [/\bthey're\b/g, 'they are'], [/\bit'll\b/g, 'it will'], [/\bi'll\b/g, 'i will'], [/\blet's\b/g, 'let us']
 ];
 
-const FILLERS = /\b(?:um+|uh+|erm+|hmm+|you know|i mean|basically|actually|literally|honestly|obviously|of course|kind of|sort of|i think|i guess|i believe|i suppose|probably|maybe|perhaps|please|ideally|technically|logically|normally|usually|typically|really|simply|definitely|certainly|surely|clearly|just)\b,?/g;
+const FILLERS = /\b(?:um+|uh+|erm+|hmm+|you know|i mean|basically|actually|literally|honestly|obviously|of course|kind of|sort of|i think|i guess|i believe|i suppose|probably|maybe|perhaps|please|ideally|technically|logically|normally|usually|typically|really|simply|definitely|certainly|surely|clearly)\b,?/g;
+
+// Stands for "'s" while a sentence is being taken apart: "chitra zposs status" is "the status of chitra".
+const POSS = 'zposs';
+const unmark = (v) => (typeof v === 'string' ? v.replace(new RegExp(` ?${POSS}\\b`, 'g'), "'s") : v);
+function unmarkAll(o, seen = new Set()) {
+  if (!o || typeof o !== 'object' || seen.has(o)) return o;
+  seen.add(o);
+  for (const k of Object.keys(o)) {
+    if (typeof o[k] === 'string') o[k] = unmark(o[k]);
+    else if (Array.isArray(o[k])) o[k] = o[k].filter((x) => x !== POSS).map((x) => (typeof x === 'string' ? unmark(x) : unmarkAll(x, seen)));
+    else unmarkAll(o[k], seen);
+  }
+  return o;
+}
 
 const UNIT = '(?:rupees?|rs|inr|dollars?|usd|bucks?|euros?|pounds?|percent|percentage|paise|paisa|cents?|px|pixels?|ms|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|days?)';
 const NUM = '-?\\d+(?:\\.\\d+)?';
@@ -56,7 +70,7 @@ function restoreQuotes(s, quotes) {
 function preprocess(input) {
   let s = input.toLowerCase();
   for (const [rx, to] of CONTRACTIONS) s = s.replace(rx, to);
-  s = s.replace(/(\w)'s\b/g, '$1');               // possessives: "product's price" -> "product price"
+  s = s.replace(/(\w)'s\b/g, `$1 ${POSS}`);     // possessives: "product's price" -> "product zposs price", until the target is built
   s = s.replace(/[\u2013\u2014]/g, ', ').replace(/\s-\s/g, ', ');
   s = s.replace(/[!?]+/g, ' ').replace(/[()[\]{}]/g, ' ');
   s = s.replace(/(\d),(?=\d{2,3}(?:\D|$))/g, '$1'); // 1,499 -> 1499 ; 1,49,999 -> 149999
@@ -64,6 +78,7 @@ function preprocess(input) {
     .replace(/€\s?(\d[\d.]*)/g, '$1 euros').replace(/£\s?(\d[\d.]*)/g, '$1 pounds').replace(/(\d)\s?%/g, '$1 percent');
   s = s.replace(/(?<![\d/:])\s*:\s+/g, ' ');       // "expect: cart count 2"
   s = s.replace(FILLERS, ' ');
+  s = s.replace(/\b(should|must|will|would|to|is|are|was|were|it|i|we|only|and) just\b/g, '$1').replace(/\bjust (?=(?:be|show|say|display|have|stay|see|get|go|appear|not|a|an|the|one|\d)\b)/g, '');
   // "like" as a verbal tic: "it should like be 2", "the count is like 2"
   s = s.replace(/,\s*like\s*,/g, ' ').replace(/\b(should|must|will|would|to|is|was|are|be|not) like (?=(?:be|say|show|display|have|stay|appear|go|not|\d)\b)/g, '$1 ');
   for (const [rx, to] of COMPOUNDS) s = s.replace(rx, to);
@@ -100,7 +115,9 @@ const JUDGEMENT = /\b(?:which|that) (?:is|are) (?:all |also |quite |totally )?(?
 const NARRATION = /\b(?:i|we) (?:am|was|were|have|had|will|did|just) (?:\w+ ){0,2}?(?:\w+ing|clicked|pressed|added|opened|tried|checked|gone|done|click|press|add|open|try|check|go)\b|\b(?:i|we) (?:clicked|pressed|added|opened|tried|checked|went)\b|\bchecking (?:if|whether)\b|\b(?:so|and) (?:that|this|it) is (?:good|fine|okay|ok|correct|right|working|great)\b/;
 
 const LEADINS = [
-  /^(?:and|so|then|also|now|ok|okay|alright|well|see|look|here|next|again|yes|yeah|yep|hey|right|finally|first|firstly|secondly|lastly|after that|after this|at this point|by now|right now|and then|and now|and also|at this stage|in this case|this time|once again|plus)\b[, ]*/,
+  /^(?:and|so|then|also|ok|okay|alright|yes|yeah|yep|hey|um+|uh+|hmm+|finally|firstly|secondly|lastly|after that|after this|at this point|by now|right now|and then|and now|and also|at this stage|in this case|this time|once again|well(?! (?:done|being|known)\b)|now(?! (?:\w+ing|available|live|open|or never)\b))\b[, ]*/,
+  // "Next, the total ...", "first the cart ...": an opener. "Next button", "first name", "see more": a name.
+  /^(?:see|look|here|next|again|right|first|plus)(?:,\s*|\s+(?=(?:the|a|an|i|we|it|this|that|there|my|our|its|so|and|now|then|when|if|after|once|all|both|every|each|no|nothing|everything|expect|make sure|ensure|verify|check)\b))/,
   /^(?:i|we|you) (?:would |do |did |still |also |now |always |fully |totally )*(?:expect|expected|expects|am expecting|are expecting|was expecting|were expecting|assume|assumed|was assuming|believe|believed|thought|was thinking|suppose|supposed|hope|hoped|was hoping|anticipate|anticipated|want|wanted|need|needed|would like|wish|wished)\b(?: that| to see that)?[, ]*/,
   /^(?:expect|expected|expecting|expectation|the expectation|my expectation|expected behaviou?r|expected result)\b(?: is| was| here is)?(?: that)?[,: ]*/,
   /^(?:make sure|ensure|verify|check|assert|confirm|validate)\b(?: that| if| whether)?[,: ]*/,
@@ -203,7 +220,7 @@ function canonicalize(input) {
   s = s.replace(new RegExp(`\\b(should (?:not )?(?:only |just |exactly )?(?:be|show|say|display|read) ${NUM}) ${MEASURE}$`), '$1');
 
   // "total cart items should be 3", "number of cart items should be 3": a total of things is their count.
-  s = s.replace(/^(?:the )?(?:total (?:number of |count of |no of )?|number of |count of )(.+?) (?:items|products|things|entries|results|rows) should\b/, '$1 count should');
+  s = s.replace(/^(?:the )?(?:total (?:number of |count of |no of )?|number of |count of )(?!number of |count of |no of )(\S.*?) (?:items|products|things|entries|results|rows) should\b/, '$1 count should');
 
   if (/\bshould\b/.test(s)) return { s, mood };
 
@@ -217,7 +234,7 @@ function canonicalize(input) {
     return { s: `${inf[1].trim()} should ${inf[2] || ''}${inf[3]}${inf[4]}`.replace(/\s+/g, ' ').trim(), mood };
   }
 
-  const tailCopula = /^(.+\S) (?:is|are) (not |no longer )?(visible|shown|displayed|showing|hidden|present|there|gone|missing|on the page|on screen|on the screen)$/.exec(s);
+  const tailCopula = /^(.+\S) (?:is|are) (not |no longer )?(visible|shown|displayed|showing|hidden|present|there|gone|missing|on the page|on screen|on the screen)$/.exec(stripTrailing(s));
   if (tailCopula && !/^there$/.test(tailCopula[1])) return { s: `${tailCopula[1]} should ${tailCopula[2] || ''}be ${tailCopula[3]}`, mood: 'indicative' };
   if (SAYS_NONE.test(s)) return { s, mood: 'elliptical' };
 
@@ -249,8 +266,9 @@ function canonicalize(input) {
     // A copula later in the same clause is the verb, unless this verb introduces what is said
     // ("the page says your cart is empty", "the indicator says page 2 of 3").
     if (!/^(?:shows|says|displays|reads|contains|includes|mentions|states|tells|prints|lists)$/.test(third[1])) {
-      // Followed by the kind of thing it names ("changes button", "updates tab"): part of a name.
-      if (TYPE_NOUNS[after.split(' ')[0] || '']) continue;
+      // Followed by the kind of thing it names ("changes button", "updates tab"), or by nothing
+      // but a state or a number ("save changes greyed out"): part of a name.
+      if (TYPE_NOUNS[after.split(' ')[0] || ''] || lookupState(stripTrailing(after)) || /^\d+$/.test(stripTrailing(after))) continue;
       const cop = /^(.*?) (?:is|are|was|were) /.exec(` ${after} `);
       if (cop && !/\b(?:when|if|after|once|because|that|which|while|until|as|and|but|so)\b/.test(cop[1])) continue;
     }
@@ -299,6 +317,10 @@ function lastTypeNoun(phrase) {
 export function makeTarget(phraseIn) {
   const said = squash(phraseIn);
   let phrase = said.replace(/^(?:the|a|an|my|our|your|its|their|some|any) /, '').trim();
+  // "Chitra Iyer's status" is "the status of Chitra Iyer".
+  const owned = new RegExp(`^(.+?) ${POSS} (.+)$`).exec(phrase);
+  if (owned) phrase = `${owned[2]} of ${owned[1]}`;
+  phrase = phrase.replace(new RegExp(` ?${POSS}\\b`, 'g'), '').trim();
   const target = { phrase };
   // "the delete button" names something; "user deleted" may simply be words on the page.
   if (phrase !== said) target.article = true;
@@ -322,7 +344,12 @@ export function makeTarget(phraseIn) {
   const kept = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
-    if (w in ORDINALS && target.ordinal === undefined) { target.ordinal = ORDINALS[w]; continue; }
+    if (w in ORDINALS && target.ordinal === undefined) {
+      target.ordinal = ORDINALS[w];
+      // "Last saved", "first name": the word may be part of what the thing is called. The page decides.
+      if (/^[a-z]+$/.test(w) && words.length > 1) target.asName = phrase;
+      continue;
+    }
     if (w === 'number' && /^\d+$/.test(words[i + 1] || '') && target.ordinal === undefined) {
       target.ordinal = Number(words[i + 1]); i++; continue;
     }
@@ -364,6 +391,10 @@ export function makeTarget(phraseIn) {
   if (target.scope) target.headTokens = target.tokens;
   target.allTokens = contentTokens(kind ? `${kind.rest} ${target.scope || ''}` : target.scope ? phrase : head);
   if (namedAll) { target.tokens = ['all', ...target.tokens]; target.allTokens = ['all', ...target.allTokens]; }
+  // "The current plan", "the top banner": the adjective is not part of the name, but an element
+  // that has it is the likelier one.
+  const soft = tokenize(head).filter((t) => /^(?:current|currently|new|main|top|bottom|left|right|small|big|little|whole|entire|next|selected|chosen|latest|recent)$/.test(t) && !target.tokens.includes(t));
+  if (soft.length) target.soft = soft;
 
   // "The page heading", "the main title": the heading of the page, not something called "page".
   if (target.typeHint === 'heading' && !target.scope && target.tokens.every((t) => t === target.typeWord || /^(?:page|main|top|primary|big)$/.test(t))) {
@@ -605,7 +636,7 @@ function aboutNetwork(c, pathLit, getStatus) {
 }
 
 function parseNetwork(clause, env) {
-  const c = clause;
+  const c = stripTrailing(clause);
   const pathLit = /(?:^|\s)(\/[a-z0-9_\-./:{}]+)/.exec(c);
   // "I should get a 401", "it should return 200", "we should get 200 from the server". Not "I should
   // get 200 points" or "I should see a 404 page", which are about the page.
@@ -733,13 +764,19 @@ function makeScoped(phrase, scopePhrase) {
 function parseObject(objIn, neg, env, scopePhrase) {
   let obj = stripTrailing(objIn).replace(/^(?:that |like )/, '');
   if (!obj) return null;
+  const whole = objIn.trim().replace(/^(?:that |like )/, '');
 
   let absent = neg;
-  if (SAYS_NONE.test(obj)) return exp('exists', { op: absent ? 'absent' : 'present', text: restoreQuotes(obj, env.quotes), target: null });
   // "no more than 4 users" is a bound, not the absence of "more than 4 users".
   const bounded = takeCount(obj);
   if (bounded && bounded.bound && !absent) {
     return exp('count', { target: makeScoped(bounded.noun, scopePhrase), op: bounded.op, value: bounded.value });
+  }
+  // "nothing here yet", "no results found": what an empty page says, in full. ("No errors here"
+  // and "no orders yet" end in an adverb, and mean there are none.)
+  if (SAYS_NONE.test(obj) || /^nothing /.test(whole) && SAYS_NONE.test(whole)) {
+    const said = SAYS_NONE.test(obj) ? obj : whole.replace(/(?:[, ]+(?:as well|too|also|though|now|right now|at this point|anymore|still|already|for now|at the moment|currently))+$/, '');
+    return exp('exists', { op: absent ? 'absent' : 'present', text: restoreQuotes(said, env.quotes), target: null });
   }
   if (/^(?:no|zero|none of the|not any|not a|not an|nothing like) /.test(obj)) {
     absent = !absent;
@@ -796,9 +833,12 @@ function parseObject(objIn, neg, env, scopePhrase) {
 
   // "no items in the cart" is a count of zero; "no error" is the absence of a kind of thing.
   if (absent && !t.kindOf && isPlural((t.head || t.phrase).split(' ').pop())) {
-    return exp('count', { target: t, op: 'eq', value: 0, orAbsent: true });
+    // The words as said ("no orders yet") are kept: a page that says exactly that has none.
+    return exp('count', { target: t, op: 'eq', value: 0, orAbsent: true, literal: /^no /.test(whole) && !neg ? restoreQuotes(whole, env.quotes) : undefined });
   }
-  return exp('exists', { op: absent ? 'absent' : 'present', target: t, bare: !hadArticle || undefined });
+  // "try again", "saved successfully": the last word may be part of what the page says.
+  const full = !hadArticle && !t.kindOf && whole !== obj ? restoreQuotes(whole, env.quotes) : undefined;
+  return exp('exists', { op: absent ? 'absent' : 'present', target: t, bare: !hadArticle || undefined, full });
 }
 
 function isPlural(word) {
@@ -853,8 +893,10 @@ function parseBeComplement(target, compIn, neg, env) {
     return exp('text', { target, op, value: val.value, value2: val.value2, unit: val.unit, valueType: 'number' });
   }
   // A label keeps all its words: "Pay now" must not lose "now".
-  val = parseValue(stripTrailingForValue(comp), env) || val;
+  const short = val;
+  if (!val.quoted) val = parseValue(stripTrailingForValue(comp), env) || val;
   const out = exp('text', { target, op: neg || val.op === 'ne' ? 'ne' : 'equals', value: val.value, valueType: 'string', quoted: val.quoted || undefined });
+  if (short.type === 'string' && !val.quoted && short.value && short.value !== val.value) out.valueAlt = short.value;
   // "the total should be the same as the subtotal": the value may name another element.
   const ref = /^(?:the same as |same as |equal to |identical to )?(?:the|my|its|their) (.+)$/.exec(String(val.value).toLowerCase());
   if (ref && !val.quoted) out.valueRef = makeTarget(ref[1]);
@@ -931,8 +973,11 @@ function parseSayComplement(target, verb, restIn, neg, env, subjIsPage) {
     }
   }
 
-  const val = parseValue(verb === 'say' || verb === 'read' || verb === 'state' || verb === 'mention' || verb === 'print' || verb === 'tell me'
+  const short = parseValue(stripTrailing(rest), env);
+  const asSaid = parseValue(verb === 'say' || verb === 'read' || verb === 'state' || verb === 'mention' || verb === 'print' || verb === 'tell me'
     ? rest : stripTrailingForValue(rest), env);
+  // "shows 7 here", "should say 2 now": a number is a number whatever comes after it.
+  const val = short && (short.type !== 'string' || short.quoted) ? short : asSaid;
   if (!val) return null;
   if (val.type === 'empty') return exp('state', { target, op: neg ? 'filled' : 'empty' });
   if (val.type === 'number') {
@@ -945,6 +990,8 @@ function parseSayComplement(target, verb, restIn, neg, env, subjIsPage) {
   if (verb === 'end with') op = 'endsWith';
   if (neg) op = op === 'equals' ? 'ne' : 'notContains';
   const out = exp('text', { target, op, value: val.value, valueType: 'string', quoted: val.quoted || undefined });
+  // "says Suspended here": the last word may be part of the label ("Click here") or just an adverb.
+  if (short && short.type === 'string' && !val.quoted && short.value && short.value !== val.value) out.valueAlt = short.value;
   const ref = op === 'equals' ? /^(?:the|my|its|their) (.+)$/.exec(String(val.value).toLowerCase()) : null;
   if (ref && !val.quoted) out.valueRef = makeTarget(ref[1]);
   return out;
@@ -974,18 +1021,6 @@ function parseShould(clause, env) {
   pred = pred.replace(/^(?:be able to|be allowed to) (see|find|view|notice|read)\b/, '$1');
   if (!pred) return [note(clause, 'incomplete sentence')];
 
-  // The subject is itself words on the page: '"order placed" should be visible', "no results found should be shown".
-  const quotedSubj = /^qzq\d+qzq$/.test(subj);
-  const sentenceSubj = subj.split(' ').length >= 3 && /\b(?:is|are|was|were|has been|have been|cannot|can not|could not|must|does not|do not|did not|will be)\b/.test(subj) && !/\b(?:that|which|who|what|where|whose)\b/.test(subj);
-  if (quotedSubj || sentenceSubj || SAYS_NONE.test(subj)) {
-    const p = stripTrailing(pred);
-    const be = /^(?:be|stay|remain|still be) (.+)$/.exec(p);
-    const state = be ? lookupState(be[1]) : null;
-    const shows = state === 'visible' || Boolean(takeVerb(p, ['appear']) && !takeVerb(p, ['appear']).rest);
-    const hides = state === 'hidden' || Boolean(takeVerb(p, ['disappear']) && !takeVerb(p, ['disappear']).rest);
-    if (shows || hides) return [exp('exists', { op: shows !== neg ? 'present' : 'absent', text: restoreQuotes(subj, env.quotes), target: null, quoted: quotedSubj || undefined })];
-  }
-
   // "an error saying invalid coupon should appear", "a toast with the text saved should be shown"
   const told = splitSaying(subj);
   if (told && splitKind(told.head.replace(ARTICLE, ''))) {
@@ -998,6 +1033,18 @@ function parseShould(clause, env) {
       const o = parseObject(subj, shows === neg, env);
       if (o) return [o];
     }
+  }
+
+  // The subject is itself words on the page: '"order placed" should be visible', "no results found should be shown".
+  const quotedSubj = /^qzq\d+qzq$/.test(subj);
+  const sentenceSubj = subj.split(' ').length >= 3 && /\b(?:is|are|was|were|has been|have been|cannot|can not|could not|must|does not|do not|did not|will be)\b/.test(subj) && !/\b(?:that|which|who|what|where|whose)\b/.test(subj);
+  if (quotedSubj || sentenceSubj || SAYS_NONE.test(subj)) {
+    const p = stripTrailing(pred);
+    const be = /^(?:be|stay|remain|still be) (.+)$/.exec(p);
+    const state = be ? lookupState(be[1]) : null;
+    const shows = state === 'visible' || Boolean(takeVerb(p, ['appear']) && !takeVerb(p, ['appear']).rest);
+    const hides = state === 'hidden' || Boolean(takeVerb(p, ['disappear']) && !takeVerb(p, ['disappear']).rest);
+    if (shows || hides) return [exp('exists', { op: shows !== neg ? 'present' : 'absent', text: restoreQuotes(subj, env.quotes), target: null, quoted: quotedSubj || undefined })];
   }
 
   // "no errors should appear", "nothing should happen", "none of the items should be selected"
@@ -1049,15 +1096,15 @@ function parseShould(clause, env) {
   const isPage = PAGEISH.test(subj);
 
   // A number as the subject is a count: "3 items should be in the cart", "2 errors should appear".
-  const ns = /^(exactly |only |at least |at most |more than |less than |fewer than )?(\d+) (.+)$/.exec(subj);
-  if (ns && !new RegExp(`^${UNIT}\\b`).test(ns[3])) {
+  const counted = takeCount(subj);
+  const ns = counted ? [subj, counted.bound ? 'bound' : '', String(counted.value), counted.noun] : null;
+  if (ns) {
     const place = /^(?:be|appear|show up|be shown|be listed|be displayed|be visible|be there|be present|exist|show|display|remain|stay|be left|be added)\b ?(.*)$/.exec(pred);
     if (place) {
       const complement = stripTrailing(place[1]);
       const where = /^(?:in|on|inside|within|under|at) (?:the |my )?(.+)$/.exec(complement);
       if (where || !complement || /^(?:visible|shown|listed|displayed|there|present|left|remaining|showing)$/.test(complement)) {
-        const opMap = { 'at least ': 'gte', 'at most ': 'lte', 'more than ': 'gt', 'less than ': 'lt', 'fewer than ': 'lt' };
-        let op = opMap[ns[1]] || 'eq';
+        let op = counted.op;
         if (neg) op = CMP_FLIP[op];
         return [exp('count', { target: makeTarget(where ? `${ns[3]} in ${where[1]}` : ns[3]), op, value: Number(ns[2]), literal: ns[1] ? undefined : `${ns[2]} ${ns[3]}` })];
       }
@@ -1197,7 +1244,7 @@ function parseShould(clause, env) {
         // "it should say order placed": "it" is the app, so look for that text anywhere on the page.
         // "it should say 2" is too loose for that; it means the thing just used or pointed at.
         if (r.valueType === 'string') {
-          return [exp('exists', { op: /^(?:ne|notContains)$/.test(r.op) ? 'absent' : 'present', text: String(r.value), target: null, quoted: r.quoted })];
+          return [exp('exists', { op: /^(?:ne|notContains)$/.test(r.op) ? 'absent' : 'present', text: String(r.value), textAlt: r.valueAlt, target: null, quoted: r.quoted })];
         }
         r.target = makeTarget('it');
       }
@@ -1327,7 +1374,8 @@ function extractCondition(sentence) {
     // Trailing form: "it should show an error when I click pay"
     // Free-text values ("it should say click here when ready") must not be cut in half.
     const tail = new RegExp(`^(.*\\bshould\\b.*?),? (${COND_KW}) (?:(?:i|we|you|the user|user) )?(?:(?:have|has|had) )?((?:${ACTION_VERBS.join('|')})(?:ed|d|ing|s)?)\\b (.+)$`).exec(sentence);
-    if (tail && !/\bshould (?:not )?(?:say|read|state|mention|print|tell)\b/.test(tail[1])) {
+    const place = tail && /^(?:on|at|in)$/.test(tail[2]) && /^(?:page|screen|view|form|section|tab|panel|field|button|link|modal|dialog|menu|box|bar|area|window)\b/.test(tail[4]);
+    if (tail && !place && !/\bshould (?:not )?(?:say|read|state|mention|print|tell)\b/.test(tail[1])) {
       return { cond: buildCond(tail[2], tail[3], tail[4]), main: tail[1].trim() };
     }
     return { cond: null, main: sentence };
@@ -1394,7 +1442,17 @@ const INDICATIVE_VERB = new RegExp(`\\b(?:is|are|was|were|does|did|has|have|${Ob
  *   observation  - what the speaker saw, stated before what they expected ("it shows 1, it should be 2")
  */
 function splitConjunctions(sentence) {
-  const pieces = sentence.split(/\s*(?:,\s*and\s+also|,\s*and\s+then|,\s*and|,\s*also|,\s*but|;|,|\band also\b|\band then\b|\band\b|\balso\b|\bplus\b|\bas well as\b|\bbut\b)\s*/).map((p) => p.trim()).filter(Boolean);
+  const raw = sentence.split(/(\s*(?:,\s*and\s+also|,\s*and\s+then|,\s*and|,\s*also|,\s*but|;|,|\band also\b|\band then\b|\band\b|\balso\b|\bplus\b|\bas well as\b|\bbut\b)\s*)/);
+  const pieces = [];
+  const joinOf = new Map();
+  for (let i = 0; i < raw.length; i += 2) {
+    const p = raw[i].trim();
+    if (!p) continue;
+    pieces.push(p);
+    // How it was joined to what came before: "a, b" or "a and b".
+    const sep = i > 0 ? raw[i - 1].trim() : '';
+    joinOf.set(p, sep === ',' ? ', ' : sep === 'and' || sep === ', and' ? ' and ' : null);
+  }
   if (pieces.length <= 1) return [{ text: sentence }];
 
   // "between 2 and 5" must not be split.
@@ -1419,7 +1477,7 @@ function splitConjunctions(sentence) {
       else if (INDICATIVE_VERB.test(p)) clauses.push({ text: p, observation: true });
       else pendingSubject.push(p);
     } else {
-      clauses.push({ text: p });
+      clauses.push({ text: p, join: clauses.length ? joinOf.get(p) : null });
     }
   }
   if (pendingSubject.length) clauses.push({ text: pendingSubject.join(' and ') });
@@ -1465,8 +1523,31 @@ function dropTrailingObservation(sentence, env) {
   return head;
 }
 
-function parseSentence(sentenceIn, env) {
+// Words a spoken sentence is rounded off with: "... right", "... okay", "... for sure".
+const TAG_END = /[, ]+(?:right|okay|ok|for sure|yeah|yes|yep|yup|correct|i think|i guess|i believe|i suppose|i mean|i would say|i reckon|you know|you see|is it not|na|no|please|thanks|thank you|man|bro|guys|yaar|boss|or something|and all|and stuff|hopefully|obviously|of course|as such|at this point|at this moment|at the moment|at this stage|as of now|by the way|in my opinion|to be honest|honestly|basically|actually|definitely|surely|certainly|only)$/;
+// ... unless the word is the thing itself: "should say ok", "should be right", "swipe right", "read only".
+const TAG_IS_CONTENT = /(?:^|\s)(?:say|says|said|read|reads|show|shows|display|displays|be|is|are|was|were|become|see|called|named|labelled|labeled|titled|press|click|tap|select|choose|hit|the|a|an|and|or|not|should|must|equal|equals|contain|contains|have|has|mention|state|print)$/;
+const RIGHT_IS_CONTENT = /(?:^|\s)(?:to|swipe|turn|align|aligned|move|go|scroll|slide|top|bottom|upper|lower|far|all)$/;
+const ONLY_IS_CONTENT = /(?:^|\s)(?:read|view|admin|admins|member|members|staff|invite|text|numbers|digits|letters|adults|display)$/;
+
+function dropTags(sentence) {
+  let s = sentence;
+  for (let guard = 0; guard < 5; guard++) {
+    const m = TAG_END.exec(s);
+    if (!m) break;
+    const before = s.slice(0, m.index).trim();
+    const tag = m[0].replace(/^[, ]+/, '');
+    if (!before || before.split(' ').length < 2 || TAG_IS_CONTENT.test(before)) break;
+    if (tag === 'right' && RIGHT_IS_CONTENT.test(before)) break;
+    if (tag === 'only' && ONLY_IS_CONTENT.test(before)) break;
+    s = before;
+  }
+  return s;
+}
+
+function parseSentence(sentenceRaw, env) {
   const results = [];
+  const sentenceIn = dropTags(sentenceRaw);
   const { s: lead0, stripped: hadLeadIn } = stripLeadIns(sentenceIn);
   if (QUESTION.test(lead0) && !/\bexpect/.test(lead0)) {
     return [{ kind: 'note', text: sentenceIn, why: 'sounds like a question or an observation - say what you expected to happen', source: sentenceIn, mood: 'elliptical' }];
@@ -1538,7 +1619,27 @@ function parseSentence(sentenceIn, env) {
       if (/^(?:it|this|that|they) should\b/.test(canon)) text = canon.replace(/^(?:it|this|that|they) should/, `${inheritedSubject} should`);
     }
 
-    for (const e of parseClause(text, sentEnv)) results.push(e);
+    const found = parseClause(text, sentEnv);
+    // "should say welcome back, asha", "should say terms and conditions": a piece that says
+    // nothing on its own is the rest of the words that were being quoted.
+    if (cl.join && found.every((e) => e.kind === 'note' || e.weak) && text.split(' ').length <= 5 && !ARTICLE.test(text)) {
+      const prev = results[results.length - 1];
+      const tail = restoreQuotes(text, env.quotes);
+      if (prev && prev.kind === 'text' && prev.valueType === 'string' && !prev.quoted && !prev.valueRef) {
+        prev.value = `${prev.value}${cl.join}${tail}`;
+        const short = stripTrailing(prev.value);
+        prev.valueAlt = short && short !== prev.value ? short : undefined;
+        continue;
+      }
+      if (prev && prev.kind === 'title' && !prev.quoted) { prev.value = `${prev.value}${cl.join}${tail}`; continue; }
+      if (prev && prev.kind === 'exists' && typeof prev.text === 'string' && !prev.quoted) { prev.text = `${prev.text}${cl.join}${tail}`; continue; }
+      if (prev && prev.kind === 'exists' && prev.target && !prev.target.kindOf && !prev.target.article && !prev.target.typeHint) {
+        prev.target = makeTarget(`${prev.target.phrase}${cl.join}${text}`.replace(/,/g, ''));
+        if (prev.full) prev.full = `${prev.full}${cl.join}${tail}`;
+        continue;
+      }
+    }
+    for (const e of found) results.push(e);
     const subj = subjectOf(text);
     if (subj && !PERSON.test(subj) && !EXPLETIVE.test(subj)) lastSubject = subj;
   }
@@ -1708,7 +1809,8 @@ export function parseUtterance(raw) {
     if (e.source) e.source = restoreQuotes(e.source, quotes);
   });
 
-  return { raw: original, normalized: restoreQuotes(text, quotes), lang, expectations: kept };
+  for (const e of kept) unmarkAll(e);
+  return { raw: original, normalized: unmark(restoreQuotes(text, quotes)), lang, expectations: kept };
 }
 
 /** Find `value` in what was originally said, ignoring case and spacing, and return it as spoken. */

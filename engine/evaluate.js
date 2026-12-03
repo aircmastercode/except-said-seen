@@ -9,7 +9,10 @@
 // network statuses, console output - so a verdict can always be traced to evidence.
 
 import { failedRequest, pathOf } from './world.js';
-import { resolve, makeScene, findKind, associatedNumber, resolveGroup, alternatives, isCollectionLike, scoreElement, nameCoverage, wordSequences, ACCEPT, NAME_FLOOR } from './resolve.js';
+import {
+  resolve, makeScene, findKind, associatedNumber, resolveGroup, alternatives, isCollectionLike, scoreElement, nameCoverage,
+  wordSequences, sameKindOf, allWordsOf, isItemLike, ACCEPT, NAME_FLOOR, TIE
+} from './resolve.js';
 import { labelOf, nameOf, shownText, isFormControl, isInteractive, isCheckable, sameThing, isGeneratedId } from './describe.js';
 import {
   norm, squash, truncate, wordsToNumbers, extractNumbers, soleNumber, formatNumber, numbersEqual, tokenize, stem,
@@ -64,7 +67,7 @@ function misheard(shown, said) {
   if (shown === said) return true;
   if (/\d/.test(shown) || /\d/.test(said)) return false;
   if (Math.min(shown.length, said.length) < 4) return false;
-  if (stem(shown) === stem(said)) return false;
+  if (stem(shown) === stem(said) || shown.startsWith(said) || said.startsWith(shown)) return false;
   return editDistance(shown, said, 1) <= 1;
 }
 
@@ -246,6 +249,24 @@ function notFound(e, S, r) {
   });
 }
 
+/**
+ * "The status should be Active" on a table of five users, "the price should be 150" on a grid of
+ * six products: several of the same kind of thing answer to the words equally well, and nothing
+ * said which. If they all give the same verdict, that is the verdict. If not, EXPECT says so
+ * instead of judging whichever came first.
+ */
+function peersDisagree(e, S, r, judge, first) {
+  if (!r.el || r.via !== 'name' || e.target.quant === 'all') return null;
+  const peers = alternatives(e.target, S.scene, r.el, { margin: TIE, limit: 60 }).filter((o) => sameKindOf(o, r.el));
+  if (!peers.length) return null;
+  const all = [{ d: r.el, v: first }, ...peers.map((d) => ({ d, v: judge(d) }))];
+  if (new Set(all.map((x) => x.v.status)).size <= 1) return null;
+  const shown = [...new Set(all.map((x) => `"${truncate(shownText(x.d) || nameOf(x.d), 30)}"`))];
+  return verdict('unverified', first.expected.replace(/^"[^"]*"/, capitalize(targetWords(e.target))),
+    `${all.length} elements answer to ${targetWords(e.target)} and they are not all the same: ${shown.slice(0, 4).join(', ')}${shown.length > 4 ? ', …' : ''}. Point at the one you mean while you speak, or say which: "the first one", or whose it is.`,
+    { reason: 'ambiguous-target', alternatives: all.slice(0, 6).map((x) => evidenceOf(x.d)) });
+}
+
 /** If a repo was X-rayed, say whether the source knows an element by that name. */
 function sourceHint(target, S) {
   const lookup = S.frame.sourceLookup;
@@ -263,6 +284,7 @@ function withNotes(v, r, extra = []) {
     v.alternatives = r.ambiguous.map(evidenceOf);
     notes.push(`${r.ambiguous.length + 1} elements fit that description; used ${labelOf(r.el, { ctx: true })}`);
   }
+  if (r && r.via === 'context') notes.push('several elements fit; used the one in the row or card you had just used');
   if (r && r.via === 'pointer') notes.push('"this" = the element under your pointer');
   if (r && r.via === 'last') notes.push('"it" = the element you last used');
   if (notes.length) v.notes = notes;
@@ -332,17 +354,33 @@ function evalTextOn(e, S, r, d) {
     });
   }
 
-  const shown = shownText(d);
+  let shown = shownText(d);
   const op = e.op;
+  // "Current plan: Pro", "Last saved: never": asked what the current plan is, the answer is what
+  // follows the label.
+  const labelled = !isFormControl(d) && e.target && !e.target.deictic ? /^([^:]{2,40}):\s+(\S.*)$/.exec(shown) : null;
+  if (labelled && op === 'equals') {
+    const said = (e.target.allTokens || e.target.tokens || []).concat(e.target.soft || []);
+    const label = tokenize(labelled[1]);
+    if (said.length && label.every((w) => said.some((q) => sim(q, w) >= 0.9))) shown = labelled[2];
+  }
   let { ok, fuzzy } = compareString(shown, op, e.value, e.quoted);
   let mode = op;
+  // "says Suspended here", "should not say Active now": if the words as said are not there, the
+  // last one may only have been an adverb - but not when it makes a label ("Pay now", "Click here").
+  const shorter = e.valueAlt && !e.quoted && adverbTail(String(e.value), String(e.valueAlt)) ? String(e.valueAlt) : null;
+  if (shorter) {
+    const alt = compareString(shown, op, shorter, false);
+    if (/^(?:equals|contains|startsWith|endsWith)$/.test(op) ? !ok && alt.ok : ok && !alt.ok) { ok = alt.ok; fuzzy = alt.fuzzy; }
+  }
   // A dropdown may be described by the value it submits rather than the label it shows.
   if (d.tag === 'select' && d.value != null && String(d.value) !== shown && /^(?:equals|contains|startsWith|endsWith)$/.test(op) && !ok) {
     ok = compareString(String(d.value), op, e.value, e.quoted).ok;
   }
   // "the first item should be masala chai": a card says more than its title.
   if (!ok && op === 'equals' && !isInteractive(d) && !/^(?:heading)$/.test(d.role || '') && shown.length > String(e.value).length * 1.6) {
-    const c = compareString(shown, 'contains', e.value, e.quoted);
+    let c = compareString(shown, 'contains', e.value, e.quoted);
+    if (!c.ok && shorter) c = compareString(shown, 'contains', shorter, false);
     if (c.ok) { ok = true; fuzzy = c.fuzzy; mode = 'contains'; }
   }
   const expected = `${lbl} ${STR_OP[op] || 'says'} "${truncate(e.value, 80)}"`;
@@ -386,6 +424,26 @@ function evalTextOn(e, S, r, d) {
   });
   if (notes.length) out.notes = notes;
   return out;
+}
+
+const CALL_TO_ACTION = /^(?:pay|buy|shop|order|book|register|subscribe|download|start|try|join|apply|call|get|upgrade|install|watch|play|save|sign|log|check|continue|submit|donate|learn|click|tap|press|enter|type|search|drop|upload|paste|view|read|see|go|send|add|create|open|close|explore|discover|contact|request|reserve|claim|redeem|activate|verify|confirm|retry|resend|reload|refresh|update|scroll|swipe|come|stay|listen|chat|talk|ask|vote|share|follow|browse|select|choose|pick|edit|delete|remove|cancel|skip|next|back)$/;
+
+/**
+ * Was the end of what was said only an adverb ("says Suspended here"), rather than the end of a
+ * label ("Pay now", "Click here", "Try again")? A short phrase that opens with an instruction is
+ * a label; a report ("order placed now") or anything else is not.
+ */
+function adverbTail(full, short, labelWords = 3) {
+  const words = short.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return false;
+  const tail = full.toLowerCase().slice(short.length);
+  // "as well", "at this point", "still": never the end of a label.
+  if (/^(?:[, ]+(?:as well|too|also|though|either|instead|anymore|any more|any longer|at this point|by now|for now|at the moment|currently|still|already|at all|after that|after this|in this case|until then|until i do|altogether|at the same time|as before|like before|by default|initially|at first))+$/.test(tail)) return true;
+  // "successfully", "correctly": part of what was expected to be said.
+  if (/\b(?:successfully|correctly|properly|completely|entirely|immediately|instantly|automatically)\b/.test(tail)) return false;
+  // "now", "here", "again", "yet": an adverb after a report, the end of a label after an instruction.
+  if (isClause(short)) return true;
+  return !(words.length <= labelWords && CALL_TO_ACTION.test(words[0]));
 }
 
 /** Texts the element showed between the action and the moment of judgement, oldest first. */
@@ -480,7 +538,9 @@ function evalMeasure(e, S, noun) {
     readings.push({ value: shown.value, seen: `${labelOf(shown.d)} shows ${formatNumber(shown.value)}`, element: shown.d, assertion: { type: 'text', el: shown.d, mode: 'number', op: e.op, value: e.value, value2: e.value2 } });
   }
   const g = resolveGroup(nounTarget, S.scene);
-  if (g.count !== null && !(shown && g.via === 'text' && g.textEl && g.textEl.eid === shown.d.eid)) {
+  // With a figure on the page, only real rows, cards or list items are another way of counting.
+  const countable = g.via === 'children' || g.via === 'empty' || g.via === 'text' || (g.via === 'elements' && g.members.length > 0 && g.members.every((d) => isItemLike(d)));
+  if (g.count !== null && (countable || !shown) && !(shown && g.via === 'text' && g.textEl && g.textEl.eid === shown.d.eid)) {
     const names = g.members.slice(0, 4).map((d) => `"${truncate(nameOf(d), 30)}"`);
     const where = g.container ? ` in ${labelOf(g.container)}` : '';
     const seen = g.via === 'text' ? `${labelOf(g.textEl)} says "${truncate(shownText(g.textEl), 60)}"`
@@ -488,6 +548,8 @@ function evalMeasure(e, S, noun) {
     readings.push({ value: g.count, seen, element: g.members[0] || g.textEl || g.container, group: g.members, assertion: { type: 'count', members: g.members, container: g.container, textEl: g.textEl, op: e.op, value: e.value, via: g.via } });
   }
   if (!readings.length) return null;
+  // "The total number of users" is the figure the page calls a total, when it has one.
+  if (shown && readings.length > 1 && /\b(?:total|overall)\b/.test(e.target.phrase) && [...allWordsOf(shown.d, S.scene)].some((w) => /^(?:total|overall|all)$/.test(w))) readings.length = 1;
   const expected = `"${e.target.phrase}" ${numberPhrase(e)}`;
   const fits = readings.filter((r) => compareNumber(r.value, e));
   const pick = fits[0] || readings[0];
@@ -545,10 +607,14 @@ function evalText(e, S) {
     const around = evalPointed(e, S, r);
     if (around) return around;
   }
+  const unclear = peersDisagree(e, S, r, (d) => evalTextOn(e, S, r, d), first);
+  if (unclear) return unclear;
   // Several elements can answer to one word ("coupon": the field, the button, the message).
-  // If the best guess does not say it and another one does, that is the one that was meant.
+  // If the best guess does not say it and another one does, that is the one that was meant -
+  // but never another of the same kind of thing (a different row's status).
   if (first.status === 'mismatch' && e.valueType !== 'number' && !e.valueRef && /^(?:equals|contains|startsWith|endsWith)$/.test(e.op)) {
     for (const other of alternatives(e.target, S.scene, r.el)) {
+      if (sameKindOf(other, r.el)) continue;
       const v = evalTextOn(e, S, r, other);
       if (v.status !== 'match') continue;
       v.notes = [...(v.notes || []), `several elements answer to ${targetWords(e.target)}; this is the one that says it`];
@@ -822,6 +888,8 @@ function evalState(e, S) {
   if (e.target.quant === 'all' && r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalStateOn(e, S, d));
   if ((e.op === 'empty' || e.op === 'filled') && !isFormControl(r.el)) return evalEmptiness(e, S, r);
   const first = evalStateOn(e, S, r.el);
+  const unclear = peersDisagree(e, S, r, (d) => evalStateOn(e, S, d), first);
+  if (unclear) return unclear;
   // Several elements can answer to one name (a label and the checkbox it labels). If the best
   // guess cannot be in this state and another one can, that is the one that was meant.
   if (first.status === 'unverified' && first.reason === 'not-applicable') {
@@ -949,7 +1017,9 @@ function findText(text, S, quoted) {
 }
 
 function evalExistsText(e, S) {
-  const hit = findText(e.text, S, e.quoted);
+  let hit = findText(e.text, S, e.quoted);
+  // "it should say order placed here": if those words are not there, "here" was only an adverb.
+  if (!hit && e.textAlt && !e.quoted && adverbTail(String(e.text), String(e.textAlt))) hit = findText(e.textAlt, S, false);
   const expected = e.op === 'absent' ? `The text "${truncate(e.text, 80)}" is not shown` : `The text "${truncate(e.text, 80)}" is shown`;
   if (e.op === 'absent') {
     if (!hit) return verdict('match', expected, 'It is not on the page', { assertion: { type: 'textGone', text: e.text } });
@@ -1091,6 +1161,31 @@ function scrambled(t, d) {
   return judged;
 }
 
+const PARTICIPLE = /^(?:sent|done|gone|paid|sold|shown|taken|given|made|found|lost|built|kept|won|hidden|broken|chosen|written|seen|known|grown|thrown|drawn|withdrawn|bought|brought|caught|told|held|spent|met|sought)$/;
+const NOT_PARTICIPLE = /(?:eed|^embed|^hundred|^shed|^sled|^bed|^red)$/;
+
+/**
+ * Is this a sentence or a report rather than the name of something? "Email is required" has a
+ * verb; "user deleted" and "order placed" are a noun and what happened to it.
+ */
+function isClause(phrase) {
+  const words = String(phrase).toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length < 2) return false;
+  if (/\b(?:is|are|was|were|has|have|had|cannot|can not|could not|must|does|do|did|will|would|should)\b/.test(words.join(' '))) return true;
+  const last = words[words.length - 1].replace(/[^a-z]/g, '');
+  return PARTICIPLE.test(last) || (/\w{2,}ed$/.test(last) && !NOT_PARTICIPLE.test(last));
+}
+
+const IGNORABLE = /^(?:the|a|an|of|in|on|at|for|to|with|by|from|and)$/;
+
+/** Does the element answer to every word that was said - by what it shows, its names, or where it sits? */
+function accountsFor(phrase, d, S) {
+  const said = tokenize(phrase).filter((w) => !IGNORABLE.test(w));
+  if (!said.length) return true;
+  const mine = allWordsOf(d, S.sceneAll);
+  return said.every((q) => mine.has(q) || [...mine].some((w) => sim(q, w) >= 0.8));
+}
+
 function evalExists(e, S) {
   if (!e.target) return evalExistsText(e, S);
   const t = e.target;
@@ -1115,12 +1210,27 @@ function evalExists(e, S) {
 
   // "The delete button" names an element. A phrase said without "the" and without saying what
   // kind of thing it is ("I should see order placed") is first of all words on the page.
-  const named = Boolean(t.article || t.typeHint || t.deictic || t.ordinal || t.quant);
-  const words = e.text || t.phrase;
-  const asWords = findText(words, S, false);
-  const wordsNow = asWords && asWords.w.visibleAtEnd ? asWords : null;
   let r = resolve(t, S.scene, {});
-  if (r.el && !named && scrambled(t, r.el)) r = { ...r, el: null, near: [r.el] };
+  // "Last saved": the ordinal word turned out to be part of what something is called.
+  const called = Boolean(r.asName) || (t.asName && !r.el && !resolve({ ...t, asName: undefined }, S.scene, {}).el);
+  const phrase = called ? t.asName : t.phrase;
+  const named = Boolean(t.article || t.typeHint || t.deictic || (t.ordinal && !called) || t.quant);
+  const words = e.text || phrase;
+  // As it was said in full ("try again"), when the last word could also have been an adverb.
+  const inFull = !named && e.full && e.full !== words ? findText(e.full, S, false) : null;
+  let asWords = inFull || findText(words, S, false);
+  // The shorter form counts only if what was left off was an adverb: "order placed now" is
+  // "Order placed!", but "try again" is not "Try".
+  if (!inFull && asWords && e.full && e.full !== words && !adverbTail(String(e.full), String(words), 1)) asWords = null;
+  const wordsNow = asWords && asWords.w.visibleAtEnd ? asWords : null;
+  // A sentence ("email is required") or a report ("user deleted", "order placed") is words on
+  // the page and nothing else. Any other phrase may also be what an element is called - if the
+  // element accounts for every word of it.
+  const wordsOnly = !named && isClause(e.full || phrase);
+  const fits = (d) => named || (!wordsOnly && !scrambled(t, d) && accountsFor(e.full || phrase, d, S));
+  if (r.el && !fits(r.el)) r = { ...r, el: null, near: [r.el] };
+  const opener = !named && !asWords && !r.el && !e.text ? /^(?:now|here|then|also|again|well|so) (\S+ \S.*)$/.exec(phrase) : null;
+  if (opener) return evalExists({ ...e, target: makeTarget(opener[1]), full: undefined }, S);
   const lbl = r.el ? labelOf(r.el) : targetWords(t);
   const textOk = (d) => !e.text || compareString(shownText(d), 'contains', e.text, e.quoted).ok;
   const saying = e.text ? ` saying "${truncate(e.text, 60)}"` : '';
@@ -1128,7 +1238,7 @@ function evalExists(e, S) {
     const d = hit.w.desc;
     // When the words are all the element says, it is simply that element being shown.
     const whole = canon(shownText(d)) === canon(words);
-    const out = verdict('match', whole ? `${capitalize(labelOf(d))} is shown` : `"${t.phrase}" is shown`, whole ? `${capitalize(labelOf(d))} is shown` : `${labelOf(d)} says "${messageText(d)}"`, {
+    const out = verdict('match', whole ? `${capitalize(labelOf(d))} is shown` : `"${phrase}" is shown`, whole ? `${capitalize(labelOf(d))} is shown` : `${labelOf(d)} says "${messageText(d)}"`, {
       element: evidenceOf(d), assertion: whole ? { type: 'visible', el: d } : { type: 'textShown', text: words }
     });
     const notes = [];
@@ -1153,7 +1263,7 @@ function evalExists(e, S) {
     }
     // Shown and gone again since the trigger?
     const transient = resolve(t, makeScene([...S.win.values()].filter((w) => w.appearedAt !== null && !w.visibleAtEnd).map((w) => w.desc), { aliasOf: S.frame.aliasOf }), {});
-    if (transient.el && textOk(transient.el) && (named || !scrambled(t, transient.el))) {
+    if (transient.el && textOk(transient.el) && fits(transient.el)) {
       const w = S.win.get(transient.el.eid);
       const out = verdict('match', `${capitalize(labelOf(transient.el))}${saying} is shown`, `${capitalize(labelOf(transient.el))} appeared ${when(S, w.appearedAt)}`, {
         element: evidenceOf(transient.el), assertion: { type: 'visible', el: transient.el, text: e.text }
@@ -1163,7 +1273,7 @@ function evalExists(e, S) {
     }
     // In the document but hidden.
     const hidden = resolve(t, S.sceneAll, {});
-    if (hidden.el && !hidden.el.vis && (named || !scrambled(t, hidden.el))) {
+    if (hidden.el && !hidden.el.vis && fits(hidden.el)) {
       return verdict('mismatch', `${capitalize(labelOf(hidden.el))}${saying} is shown`, `${capitalize(labelOf(hidden.el))} exists but is hidden`, {
         element: evidenceOf(hidden.el), assertion: { type: 'visible', el: hidden.el, text: e.text }
       });
@@ -1173,7 +1283,7 @@ function evalExists(e, S) {
     // Seen at some other time in this recording -> we know what it is, and it is not here now.
     const known = knownEarlier(t, S);
     const src = sourceHint(t, S);
-    if (known && (named || !scrambled(t, known))) {
+    if (known && fits(known)) {
       return verdict('mismatch', `${capitalize(labelOf(known))}${saying} is shown`, `${capitalize(labelOf(known))} is not on the page${describeNew(S) || describeEmpty(S)}`, {
         assertion: { type: 'visible', el: known, text: e.text }, source: src || undefined
       });
@@ -1194,7 +1304,7 @@ function evalExists(e, S) {
   if (stillSaid && !stillSaid.fuzzy && (!named || !r.el)) {
     const d = stillSaid.w.desc;
     const appeared = stillSaid.w.appearedAt !== null ? ` (${when(S, stillSaid.w.appearedAt)})` : '';
-    return verdict('mismatch', e.op === 'gone' ? `"${t.phrase}" goes away` : `"${t.phrase}" is not shown`, `${labelOf(d)} says "${messageText(d)}"${appeared}`, {
+    return verdict('mismatch', e.op === 'gone' ? `"${phrase}" goes away` : `"${phrase}" is not shown`, `${labelOf(d)} says "${messageText(d)}"${appeared}`, {
       element: evidenceOf(d), assertion: { type: 'textGone', text: words }
     });
   }
@@ -1205,7 +1315,7 @@ function evalExists(e, S) {
   }
   // Not visible. Do we know what it was?
   let before = knownEarlier(t, S);
-  if (before && !named && scrambled(t, before)) before = null;
+  if (before && !fits(before)) before = null;
   const out = verdict('match', before ? `${capitalize(labelOf(before))} ${e.op === 'gone' ? 'goes away' : 'is not shown'}` : expected, 'It is not on the page', {
     assertion: before ? { type: 'hidden', el: before } : { type: 'textGone', text: t.phrase }
   });
@@ -1436,6 +1546,9 @@ function evalTitle(e, S) {
   const title = S.world.titleAt(S.frame.tEval);
   let { ok } = compareString(title, e.op === 'equals' ? 'equals' : 'contains', e.value, e.quoted);
   let mode = e.op;
+  // "the title should contain Settings now": the last word was an adverb.
+  const short = e.quoted ? '' : String(e.value).replace(/(?:[, ]+(?:now|here|as well|too|also|at this point|right now|still|already|though))+$/i, '');
+  if (!ok && short && short !== e.value) ok = compareString(title, e.op === 'equals' ? 'equals' : 'contains', short).ok;
   // "Users - Ledger Admin": the page's own name is one part of the title.
   if (!ok && e.op === 'equals' && !e.quoted) {
     const parts = title.split(/\s+[-\u2013\u2014|\u00b7\u2022:]\s+|\s*[|\u00b7\u2022]\s*/).map((p) => p.trim()).filter(Boolean);
