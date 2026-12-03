@@ -208,21 +208,46 @@
   var KIND_WORDS = {
     toast: /^(?:toast|toasts|toaster|snackbar|snack|notification|notifications|notif|flash|banner|alert|alerts|callout)$/,
     error: /^(?:error|errors|danger|invalid|fail|failed|failure|warning|warn)$/,
-    success: /^(?:success|successful|positive|confirmed|confirmation|done|valid)$/,
+    success: /^(?:success|successful|confirmed|confirmation)$/,
     dialog: /^(?:modal|dialog|popup|drawer|lightbox|sheet)$/,
     spinner: /^(?:spinner|loader|loading|skeleton|busy|progress)$/,
     badge: /^(?:badge|count|counter|pill|chip|bubble)$/,
     tooltip: /^(?:tooltip|hint|popover)$/,
     menu: /^(?:dropdown|menu|autocomplete|suggestions|listbox|combobox)$/
   };
+  var MESSAGE_SUFFIX = /^(?:message|messages|msg|text|label|box|container|wrapper|wrap|body|content|item|banner|bar|block|feedback|summary|list|panel|area|region|title|description|desc|note|notice|state|inline|inner|outer|root|host|el|element|\d+)$/;
   function kindsOf(el, tag, role, hay) {
     var kinds = [];
     var words = hay ? hay.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/) : [];
     var has = function (k) { for (var i = 0; i < words.length; i++) if (KIND_WORDS[k].test(words[i])) return true; return false; };
     var live = el.getAttribute('aria-live');
-    if (role === 'status' || role === 'alert' || live === 'polite' || live === 'assertive' || has('toast')) kinds.push('toast');
-    if (has('error') || el.getAttribute('aria-invalid') === 'true' && tag !== 'input' && tag !== 'textarea' && tag !== 'select') kinds.push('error');
-    if (has('success')) kinds.push('success');
+    // An <output> is a live region by default, but it shows a computed value, not a message. A
+    // control styled "danger" or "success" (a red Delete button) is not a message either.
+    var control = tag === 'button' || tag === 'a' || tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'summary' ||
+      role === 'button' || role === 'link' || role === 'tab' || role === 'menuitem' || role === 'option' || role === 'checkbox' || role === 'radio' || role === 'switch';
+    var explicitLive = el.getAttribute('role') === 'status' || el.getAttribute('role') === 'alert';
+    // A class names a message by its last words: "error-message", "form-error" and "alert-danger"
+    // are messages; "notification-count", "success-rate" and "error-icon" are not.
+    var idents = hay ? hay.split(/\s+/) : [];
+    var says = function (k) {
+      for (var i = 0; i < idents.length; i++) {
+        var ws = idents[i].replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/);
+        for (var j = 0; j < ws.length; j++) {
+          if (!ws[j] || !KIND_WORDS[k].test(ws[j])) continue;
+          var rest = true;
+          for (var m = j + 1; m < ws.length; m++) {
+            if (ws[m] && !(MESSAGE_SUFFIX.test(ws[m]) || KIND_WORDS.toast.test(ws[m]) || KIND_WORDS.error.test(ws[m]) || KIND_WORDS.success.test(ws[m]))) { rest = false; break; }
+          }
+          if (rest) return true;
+        }
+      }
+      return false;
+    };
+    if (((role === 'status' || role === 'alert') && (tag !== 'output' || explicitLive)) || live === 'polite' || live === 'assertive' || (says('toast') && !control)) kinds.push('toast');
+    if (!control || explicitLive) {
+      if (says('error') || el.getAttribute('aria-invalid') === 'true') kinds.push('error');
+      if (says('success')) kinds.push('success');
+    }
     if (role === 'dialog' || role === 'alertdialog' || el.getAttribute('aria-modal') === 'true' || tag === 'dialog' || has('dialog')) kinds.push('dialog');
     if (role === 'progressbar' || el.getAttribute('aria-busy') === 'true' || has('spinner')) kinds.push('spinner');
     if (has('badge')) kinds.push('badge');
@@ -275,6 +300,40 @@
     return TAG_REGION_LABEL[tag] || '';
   }
 
+  /** The text of the column header above a table cell, for native tables and ARIA ones. */
+  function columnHeader(cell) {
+    try {
+      var table = cell.closest('table');
+      if (table && cell.cellIndex >= 0) {
+        var head = table.tHead && table.tHead.rows.length ? table.tHead.rows[table.tHead.rows.length - 1] : table.rows[0];
+        if (!head || head === cell.parentElement) return '';
+        var th = head.cells[cell.cellIndex];
+        return th && (th.localName === 'th' || (table.tHead && head.parentElement === table.tHead)) ? spacedText(th) : '';
+      }
+      var row = cell.closest('[role="row"]');
+      var grid = cell.closest('[role="table"], [role="grid"], [role="treegrid"]');
+      if (!row || !grid) return '';
+      var cells = row.querySelectorAll('[role="cell"], [role="gridcell"]');
+      var heads = grid.querySelectorAll('[role="columnheader"]');
+      for (var i = 0; i < cells.length; i++) if (cells[i] === cell) return heads[i] ? spacedText(heads[i]) : '';
+    } catch (e) { /* an unusual table: leave the cell unnamed */ }
+    return '';
+  }
+
+  /** A row that only labels the columns. */
+  function isHeaderRow(row) {
+    try {
+      if (row.parentElement && row.parentElement.localName === 'thead') return true;
+      var kids = row.children;
+      if (!kids.length) return false;
+      for (var i = 0; i < kids.length; i++) {
+        var k = kids[i];
+        if (!(k.localName === 'th' && k.getAttribute('scope') !== 'row') && k.getAttribute('role') !== 'columnheader') return false;
+      }
+      return true;
+    } catch (e) { return false; }
+  }
+
   /** Is `head` the title of `el` itself, rather than of a region nested inside it? */
   function ownsTitle(el, head) {
     for (var n = head.parentElement; n && n !== el; n = n.parentElement) {
@@ -317,6 +376,13 @@
     var cur = aria('current');
     if (cur && cur !== 'false') st.current = true;
     if (aria('expanded') === 'true' || (tag === 'details' && el.open)) st.expanded = true;
+    // What it could be, not only what it is: an unselected tab is still something that can be selected.
+    if (tag === 'option' || role === 'tab' || role === 'option' || aria('selected') !== null || aria('pressed') !== null) st.selectable = true;
+    if (aria('expanded') !== null || tag === 'details') st.expandable = true;
+    if (tag === 'summary' && el.parentElement && el.parentElement.localName === 'details') {
+      st.expandable = true;
+      if (el.parentElement.open) st.expanded = true;
+    }
     if (el.required === true || aria('required') === 'true') st.required = true;
     if (el.readOnly === true || aria('readonly') === 'true') st.readonly = true;
     if (aria('invalid') === 'true') st.invalid = true;
@@ -441,11 +507,19 @@
         collect(el);
         var nth = {};
         var baseSel = null;   // computed lazily: most elements never need it for children
+        // What a closed <details> holds is laid out but not shown; only its summary is.
+        var folded = (tag === 'details' && !el.open) || cs.contentVisibility === 'hidden';
+        var summarySeen = false;
         for (var i = 0; i < kids.length; i++) {
           var n = kids[i];
+          var kidShown = shown;
+          if (folded) {
+            kidShown = false;
+            if (tag === 'details' && n.nodeType === 1 && n.localName === 'summary' && !summarySeen) { summarySeen = true; kidShown = shown; }
+          }
           if (n.nodeType === 3) {
             var t = n.data;
-            if (t && /\S/.test(t)) { text += ' ' + t; ownText = true; }
+            if (t && /\S/.test(t) && kidShown) { text += ' ' + t; ownText = true; }
             continue;
           }
           if (st.out.length >= MAX_ELEMENTS) { st.truncated = true; break; }
@@ -458,7 +532,7 @@
             part = uniq ? ct + '.' + cssEscape(uniq) : ct + ':nth-of-type(' + nth[ct] + ')';
           }
           var childSel = baseSel + (el.shadowRoot && n.parentNode === el.shadowRoot ? ' ' : ' > ') + part;
-          var sub = walk(n, myEid || parentEid, childCtx, childOuter, childSel, shown);
+          var sub = walk(n, myEid || parentEid, childCtx, childOuter, childSel, kidShown);
           if (sub) text += ' ' + sub;
         }
       }
@@ -525,6 +599,12 @@
     if (masked) d.masked = true;
     if (tag === 'a') { var href = el.getAttribute('href'); if (href) d.href = clip(href, 200); }
     if (role === 'heading') d.level = /^h[1-6]$/.test(tag) ? Number(tag[1]) : Number(el.getAttribute('aria-level') || 2);
+    // A table cell answers to its column: "the status of Chitra Iyer" is her cell under "Status".
+    if (tag === 'td' || role === 'cell' || role === 'gridcell') {
+      var col = columnHeader(el);
+      if (col && col !== text) d.col = clip(col, 60);
+    }
+    if ((tag === 'tr' || role === 'row') && isHeaderRow(el)) d.hdr = 1;
     var states = statesOf(el, tag, role);
     if (states) d.st = states;
     if (kinds.length) d.kinds = kinds;
