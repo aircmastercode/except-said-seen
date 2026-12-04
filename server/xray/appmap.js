@@ -589,7 +589,7 @@ export class AppMap {
     const count = new Map();
     const bump = (s, w) => { for (const t of words(s)) if (t.length > 2 && !/^\d+$/.test(t) && !GENERIC.has(t) && !STOP.has(t)) count.set(t, (count.get(t) || 0) + w); };
     for (const e of this.rec.elements) { bump(e.attrs.testid, 3); bump(e.attrs.id, 2); bump(e.attrs.ariaLabel, 2); bump(e.attrs.placeholder, 1); bump(e.text, 2); }
-    for (const [text] of this.strings) if (text.length <= 40) bump(text, 1);
+    for (const [text, where] of this.strings) if (text.length <= 40 && where.some((s) => !s.test)) bump(text, 1);
     for (const x of this.rec.routes) if (this.isSource(x.file)) bump(String(x.path).replace(/[:{}*]/g, ' '), 2);
     for (const o of this.rec.outbound) if (this.isSource(o.file)) { bump(o.service, 3); bump(o.noun, 1); bump(o.tail, 1); }
     return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, limit).map(([w]) => w);
@@ -600,7 +600,9 @@ export class AppMap {
     const groups = new Map();
     for (const o of this.rec.outbound) {
       if (!this.isSource(o.file)) continue;
-      const name = o.service || (o.base ? `${o.base}` : 'another service');
+      // A base URL held in a variable names the service after the variable: chatUrl -> "chat service".
+      const fromBase = o.base ? words(String(o.base).split('.').pop()).filter((w) => !/^(?:url|uri|base|host|endpoint|api|origin|addr|address|server|config|env|process|opts|options|settings)$/.test(w)).join(' ') : '';
+      const name = o.service || (/chat\.|reactions\./.test(o.tail || '') ? 'Slack-style chat' : fromBase ? `${fromBase} service` : 'another service');
       const key = `${name}|${o.noun}`;
       if (!groups.has(key)) groups.set(key, { service: name, noun: o.noun, how: o.how, base: o.base, tail: o.tail, url: o.url, where: [] });
       const g = groups.get(key);
@@ -673,6 +675,9 @@ function framesOf(stack) {
   // Python: File "/app/orders.py", line 42, in create
   const py = /File "([^"]+\.py)", line (\d+)/g;
   while ((m = py.exec(text))) out.push({ url: m[1], line: Number(m[2]) });
+  // PHP: #0 /var/www/app/Orders.php(42): App\Orders->place()
+  const php = /([^\s()'"]+\.php)\((\d+)\)/g;
+  while ((m = php.exec(text))) out.push({ url: m[1], line: Number(m[2]) });
   // Java and Kotlin: at com.shop.OrderService.place(OrderService.java:42)
   const jv = /\(([\w$]+\.(?:java|kt)):(\d+)\)/g;
   while ((m = jv.exec(text))) out.push({ url: m[1], line: Number(m[2]) });

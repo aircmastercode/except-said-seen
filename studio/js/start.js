@@ -34,6 +34,36 @@ export function mountStart(root, ctx) {
     } catch (err) { fail(err); busy(recordBtn, false); }
   });
 
+  // The same demo for a backend: the shop's orders API, with the kitchen's chat channel behind it.
+  const backendBtn = h('button', { class: 'btn big', type: 'button', 'data-testid': 'run-backend-demo' }, icon('server', 16), ' Run the backend demo');
+  backendBtn.addEventListener('click', async () => {
+    busy(backendBtn, true);
+    try {
+      const script = await api.demoScript('service');
+      await api.shopBuild('buggy').catch(() => {});
+      const s = await api.create({ mode: 'service', demo: true, name: script.name });
+      ctx.queueRun(s.id, { script });
+      location.hash = `#/s/${s.id}`;
+    } catch (err) { fail(err); busy(backendBtn, false); }
+  });
+
+  const serviceInput = h('input', { class: 'field', type: 'url', placeholder: 'http://localhost:8080', 'aria-label': 'URL of your service', 'data-testid': 'service-url', value: localStorage.getItem('expect.service') || '' });
+  const serviceBtn = h('button', { class: 'btn', type: 'submit', 'data-testid': 'record-service' }, icon('record', 14), ' Record');
+  const serviceForm = h('form', { class: 'inline-form', onsubmit: async (e) => {
+    e.preventDefault();
+    error.hidden = true;
+    busy(serviceBtn, true);
+    try {
+      const s = await api.create({ mode: 'service', url: serviceInput.value });
+      localStorage.setItem('expect.service', serviceInput.value.trim());
+      location.hash = `#/s/${s.id}`;
+    } catch (err) { fail(err); busy(serviceBtn, false); }
+  } }, serviceInput, serviceBtn);
+  const serviceDemoLink = h('button', { class: 'link', type: 'button' }, 'or try it on the built-in orders API');
+  serviceDemoLink.addEventListener('click', async () => {
+    try { await api.shopBuild('buggy').catch(() => {}); const s = await api.create({ mode: 'service', demo: true }); location.hash = `#/s/${s.id}`; } catch (err) { fail(err); }
+  });
+
   const urlInput = h('input', { class: 'field', type: 'url', placeholder: 'http://localhost:5173', 'aria-label': 'URL of your app', 'data-testid': 'target-url', value: localStorage.getItem('expect.target') || '' });
   const urlBtn = h('button', { class: 'btn', type: 'submit', 'data-testid': 'record-url' }, icon('record', 14), ' Record');
   const urlForm = h('form', { class: 'inline-form', onsubmit: async (e) => {
@@ -61,8 +91,11 @@ export function mountStart(root, ctx) {
       h('div', { class: 'xray-name' }, icon('scan', 15), h('b', {}, map.name), map.stack && map.stack.length ? h('span', { class: 'dim' }, ` · ${map.stack.join(', ')}`) : null,
         removable ? h('button', { class: 'link', type: 'button', onclick: async () => { await api.unscan(); ctx.status = await api.status(); drawXray(); } }, 'remove') : null),
       h('div', { class: 'xray-stats' },
-        [[s.files, 'files'], [s.elements, 'elements'], [s.testids, 'test ids'], [s.routes, 'routes'], [s.requests, 'requests'], [s.functions, 'functions'], [s.stateChanges, 'state changes']]
-          .map(([n, label]) => h('span', {}, h('b', {}, String(n)), ` ${label}`))),
+        [[s.files, 'files'], [s.elements, 'elements'], [s.testids, 'test ids'], [s.routes, 'routes'], [s.requests, 'requests'], [s.functions, 'functions'], [s.stateChanges, 'state changes'],
+          [s.handlers, s.handlers === 1 ? 'bot handler' : 'bot handlers'], [s.integrations, s.integrations === 1 ? 'service called' : 'services called'], [s.env, s.env === 1 ? 'setting read' : 'settings read']]
+          .filter(([n]) => n !== undefined && (n || n === s.files)).map(([n, label]) => h('span', {}, h('b', {}, String(n)), ` ${label}`))),
+      map.integrations && map.integrations.length ? h('div', { class: 'vocab' }, h('span', { class: 'dim' }, 'Talks to: '),
+        map.integrations.slice(0, 6).map((t) => h('span', { class: 'word', title: `${t.where[0].file}:${t.where[0].line}` }, `${t.service} · ${t.noun}`))) : null,
       map.vocabulary && map.vocabulary.length ? h('div', { class: 'vocab' }, h('span', { class: 'dim' }, 'Words this app uses: '), map.vocabulary.slice(0, 22).map((w) => h('span', { class: 'word' }, w))) : null);
   };
   async function drawXray() {
@@ -111,7 +144,7 @@ export function mountStart(root, ctx) {
   // A serverless host cannot keep a recording between requests: say so rather than let it hang.
   const serverless = Boolean(status.host && status.host.serverless);
   if (serverless) {
-    for (const b of [demoBtn, recordBtn, urlBtn]) { b.disabled = true; b.title = 'Recording needs EXPECT running with Docker'; }
+    for (const b of [demoBtn, recordBtn, urlBtn, backendBtn, serviceBtn]) { b.disabled = true; b.title = 'Recording needs EXPECT running with Docker'; }
   }
   const hostNote = serverless
     ? h('p', { class: 'host-note', 'data-testid': 'host-note' }, h('b', {}, 'This is a preview of the main screen. '), 'It is running on a serverless host, which cannot keep a recording between requests, so recording is switched off here. To use EXPECT, run it on your machine: ', h('code', {}, 'docker compose up --build'), ', then open http://localhost:3000.')
@@ -132,13 +165,13 @@ export function mountStart(root, ctx) {
       h('h1', {}, h('span', { class: 'said' }, 'Said'), ' ', h('span', { class: 'neq' }, '≠'), ' ', h('span', { class: 'seen' }, 'Seen')),
       h('p', { class: 'lead' }, 'Speak what you expect while you reproduce a bug. EXPECT lines up what you said with what the app actually did, and hands you the bug report and the failing test.'),
       hostNote,
-      h('div', { class: 'hero-actions' }, demoBtn, recordBtn),
-      h('p', { class: 'dim small' }, 'The guided demo reproduces a checkout bug in the built-in shop, speaks five expectations and builds the report. About 40 seconds, no microphone needed.'),
+      h('div', { class: 'hero-actions' }, demoBtn, backendBtn, recordBtn),
+      h('p', { class: 'dim small' }, 'The guided demo reproduces a checkout bug in the built-in shop, speaks five expectations and builds the report. The backend demo does the same with no page at all: it sends two requests to the shop\'s orders API and finds what the response does not show. Under a minute each, no microphone needed.'),
       error),
 
     h('section', { class: 'trio' },
       h('article', { class: 'said' }, h('h3', {}, icon('mic', 16), ' Said'), h('p', {}, 'What you expected, in your own words, while your hands are busy reproducing. "The cart count should be two." "I expect an error, not success."')),
-      h('article', { class: 'seen' }, h('h3', {}, icon('click', 16), ' Seen'), h('p', {}, 'What the app did: every action, what appeared on screen and when, each request and its status, each console error.')),
+      h('article', { class: 'seen' }, h('h3', {}, icon('click', 16), ' Seen'), h('p', {}, 'What the app did: every action, what appeared on screen and when, each request and its status, each console error. For a backend: each response, each call it made to another service, each line it logged.')),
       h('article', { class: 'coded' }, h('h3', {}, icon('code', 16), ' Coded'), h('p', {}, 'Where the source disagrees with both. An X-ray of the repo points each mismatch at the lines that set that value or showed that message.'))),
 
     h('section', { class: 'grid' },
@@ -147,6 +180,12 @@ export function mountStart(root, ctx) {
         h('p', { class: 'dim' }, proxyNote),
         status.proxy.enabled && !hosted ? urlForm : null,
         hosted ? null : snippetLink,
+        h('h2', { class: 'spaced' }, 'Test a backend, an API or a bot'),
+        h('p', { class: 'dim' }, hosted
+          ? 'This hosted copy records its built-in orders API. To record your own service, run EXPECT on your machine (docker compose up --build).'
+          : 'No page needed. EXPECT stands in front of your service: send your requests through it and say what should come back. Point the service\'s outbound URLs at EXPECT\'s relay and it also sees what your code tells Slack, Stripe or any other service.'),
+        hosted ? null : serviceForm,
+        serviceDemoLink,
         h('h2', { class: 'spaced' }, 'X-ray a repository'),
         h('p', { class: 'dim' }, 'Optional. Scan the source so mismatches come with suspect code, and so mis-heard words snap to the names your app really uses.'),
         xrayForm,

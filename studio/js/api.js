@@ -29,7 +29,9 @@ export const api = {
   markdown: (id) => request('GET', `/api/sessions/${id}/report.md`),
   playwright: (id) => request('GET', `/api/sessions/${id}/test.spec.ts`),
   sessionJson: (id) => request('GET', `/api/sessions/${id}/session.json`),
-  demoScript: () => request('GET', '/api/demo-script'),
+  demoScript: (kind) => request('GET', `/api/demo-script${kind ? `?kind=${kind}` : ''}`),
+  /** Send a recorded service's requests again and say the same things: a new recording. */
+  rerun: (id, body) => request('POST', `/api/sessions/${id}/rerun`, body || {}),
   xray: (which) => request('GET', `/api/xray?which=${which}`),
   scan: (source) => request('POST', '/api/xray', { source }),
   unscan: () => request('DELETE', '/api/xray'),

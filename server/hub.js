@@ -254,11 +254,13 @@ export class Hub {
     const s = this.get(id);
     if (!s) return null;
     const a = this.analysis(id);
+    const clip = (text, n) => (typeof text === 'string' && text.length > n ? `${text.slice(0, n)}…` : text);
+    const light = (r) => ({ id: r.id, dir: r.dir, method: r.method, url: r.url, peer: r.peer, noun: r.noun, status: r.status, error: r.error, soft: r.soft, dur: r.dur, t: r.t, reqBody: clip(r.reqBody, 1200), resBody: clip(r.resBody, 1200) });
     const items = a.items.map((it) => ({
       ...it,
       checks: it.checks.map((c) => {
-        const { assertion, group, ...v } = c.verdict;
-        return { ...c, verdict: { ...v, groupSize: group ? group.length : undefined } };
+        const { assertion, group, requests, ...v } = c.verdict;
+        return { ...c, verdict: { ...v, requests: requests ? requests.slice(0, 4).map(light) : undefined, groupSize: group ? group.length : undefined } };
       })
     }));
     return {

@@ -127,6 +127,10 @@ function genCheck(c, it, n, need) {
 
   if (c.status === 'unverified' || c.status === 'pending') return skip('EXPECT could not verify this when it was recorded');
   if (!A) return skip('no assertion could be derived');
+  // What the backend did (seen through EXPECT's relay) is out of a browser's sight.
+  const behind = A.wire || A.type === 'sent' || A.type === 'format' || A.type === 'field' || (A.el && A.el.wire) || (A.container && A.container.wire) ||
+    (A.type === 'network' && (v.requests || []).some((r) => r.dir === 'out')) || (v.element && v.element.wire);
+  if (behind) return skip('this is about what the backend did, which a browser test cannot see; re-run the recording in EXPECT to check it');
 
   switch (A.type) {
     case 'text': {

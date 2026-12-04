@@ -14,6 +14,10 @@ const C = (path, noun, o = {}) => ({ path, noun, aka: o.aka || '', text: o.text 
 const MINOR = ['amount', 'amount_refunded', 'amount_captured', 'amount_due', 'unit_amount'];
 
 export const SERVICES = [
+  // (An incoming webhook has a host of its own; it is listed before the rest of slack.com.)
+  S('slack-webhook', 'Slack', /^hooks\.slack\.com$/i, [
+    C(/^\/(?:services|workflows|triggers)\//, 'message', { message: true, aka: 'message webhook notification alert post', text: ['text', 'attachments[0].text', 'blocks[0].text.text'], to: ['channel'] })
+  ]),
   S('slack', 'Slack', /(?:^|\.)slack\.com$/i, [
     C(/chat\.(?:postMessage|postEphemeral|scheduleMessage|meMessage)$/, 'message', { message: true, aka: 'message reply post notification alert dm', text: ['text', 'attachments[0].text', 'attachments[0].fallback', 'blocks[0].text.text'], to: ['channel'] }),
     C(/chat\.update$/, 'message update', { message: true, aka: 'update edit updated message', text: ['text', 'blocks[0].text.text'], to: ['channel'] }),
@@ -24,9 +28,6 @@ export const SERVICES = [
     C(/conversations\.(?:open|create|invite|join|kick|archive)$/, 'conversation', { aka: 'conversation channel dm' }),
     C(/users\.(?:info|lookupByEmail|list)$/, 'user lookup', { aka: 'user lookup profile' })
   ], 'slack workspace'),
-  S('slack-webhook', 'Slack', /^hooks\.slack\.com$/i, [
-    C(/^\/(?:services|workflows|triggers)\//, 'message', { message: true, aka: 'message webhook notification alert post', text: ['text', 'attachments[0].text', 'blocks[0].text.text'], to: ['channel'] })
-  ]),
   S('discord', 'Discord', /(?:^|\.)discord(?:app)?\.com$/i, [
     C(/\/webhooks\/|\/channels\/[^/]+\/messages$/, 'message', { message: true, aka: 'message webhook notification post', text: ['content', 'embeds[0].description', 'embeds[0].title'] })
   ]),
@@ -113,6 +114,9 @@ const BY_PATH = [
   C(/\/mail\/send$|\/send[-_]?e?mail$|\/emails?$/i, 'email', { message: true, aka: 'email mail', text: ['subject', 'text', 'body', 'html'], to: ['to', 'recipient'] }),
   C(/\/sms(?:\/send)?$|\/send[-_]?sms$/i, 'SMS', { message: true, aka: 'sms text message', text: ['body', 'text', 'message'], to: ['to', 'phone'] }),
   C(/\/(?:notify|notifications?|alerts?)(?:\/send)?$/i, 'notification', { message: true, aka: 'notification alert message', text: ['text', 'message', 'body', 'title'], to: ['to', 'channel', 'user', 'user_id'] }),
+  C(/\/charges$/i, 'charge', { aka: 'charge payment', minor: MINOR }),
+  C(/\/refunds?$/i, 'refund', { aka: 'refund', minor: MINOR }),
+  C(/\/payment_intents$|\/payments$/i, 'payment', { aka: 'payment charge', minor: MINOR }),
   C(/\/(?:web)?hooks?(?:\/|$)/i, 'webhook', { aka: 'webhook hook event callback', text: ['event', 'type', 'text', 'message'] })
 ];
 

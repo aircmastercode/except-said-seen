@@ -135,6 +135,9 @@ test('well-known services are named, and what they are sent is read for the word
   assert.equal(post.message, true);
   assert.ok(['slack', 'message', 'notification', 'chat'].every((w) => post.words.includes(w)));
   assert.equal(describeCall({ host: 'api.stripe.com', path: '/v1/charges' }).noun, 'charge');
+  // An incoming webhook is a message too, on a host of its own.
+  const hook = describeCall({ host: 'hooks.slack.com', path: '/services/T000/B000/XXXX' });
+  assert.deepEqual([hook.peer, hook.noun, hook.message], ['Slack', 'message', true]);
   assert.equal(describeCall({ host: 'api.sendgrid.com', path: '/v3/mail/send' }).noun, 'email');
   // A stand-in on localhost is what its label says it is.
   assert.equal(describeCall({ host: '127.0.0.1:9100', path: '/api/chat.postMessage', label: 'slack' }).peer, 'Slack');
@@ -495,6 +498,24 @@ test('the relay cannot be pointed back at EXPECT, and is off on a hosted copy', 
   } finally { await hosted.stop(); }
 });
 
+test('inside Docker, a relay address on localhost means the machine running Docker', async () => {
+  // The container cannot reach this test's stand-ins as host.docker.internal, so what is
+  // checked is where the relay tries to go, and how the call is shown.
+  const docked = await startExpectServer();
+  docked.config.inDocker = true;
+  try {
+    const s = await docked.api('/api/sessions', { method: 'POST', body: { mode: 'service', demo: true } });
+    const res = await fetch(`${docked.url}/__expect__/relay/localhost:9/v1/charges`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"amount":100}' });
+    assert.equal(res.status, 502);
+    assert.match((await res.json()).error, /EXPECT could not reach http:\/\/host\.docker\.internal:9/);
+    // The built-in chat stand-in is EXPECT itself, and stays on localhost.
+    const chat = await fetch(`${docked.url}/__expect__/relay/~slack/http/127.0.0.1:${docked.config.port}/demo-chat/api/auth.test`, { method: 'POST' });
+    assert.equal((await chat.json()).team, 'Tapri');
+    const view = await docked.api(`/api/sessions/${s.id}/stop`, { method: 'POST', body: {} });
+    assert.deepEqual(view.analysis.wire.exchanges.map((x) => x.url), ['http://localhost:9/v1/charges', `http://127.0.0.1:${docked.config.port}/demo-chat/api/auth.test`], 'the address is shown as it was written');
+  } finally { await docked.stop(); }
+});
+
 test('a recording of a service can be run again, and exported as a test that needs no browser', async () => {
   const s = await start();
   await post('/api/login', { email: 'asha@ledger.test', password: 'chai1234' }).then((r) => r.json());
@@ -751,6 +772,51 @@ test('"when I post an order" is about the request that was just sent, if that is
   assert.deepEqual(out[3], ['match: "order.total" shows 300']);
   assert.match(out[4][0], /^unverified: You said this would happen after your next action/);
   assert.deepEqual(out.analysis.items.map((it) => it.afterStep), [2, 3, 3, 4, 4]);
+});
+
+test('"first name" and "last login" are names of fields, not positions in a list', () => {
+  const rec = wireRecording().request(1000, 'GET', '/api/me', 200, {
+    id: 7, first_name: 'Asha', last_name: 'Rao', username: 'asha', display_name: 'Asha R', lastLogin: '2026-12-01T09:30:00Z',
+    firstOrder: { id: 1, total: 300 }, second_factor: true, orders: [{ id: 1, total: 300 }, { id: 2, total: 210 }]
+  });
+  const one = (text) => rec.say([[2500, text]], { stop: 4000 })[0][0];
+  assert.equal(one('the last name should be Rao'), 'match: "last_name" says "Rao"');
+  assert.equal(one('the first name should be Asha'), 'match: "first_name" says "Asha"');
+  assert.equal(one('the last name should be Asha R'), 'mismatch: "last_name" says "Rao"');
+  assert.equal(one('the first name should be Rao'), 'mismatch: "first_name" says "Asha"');
+  assert.equal(one('the display name should be Asha R'), 'match: "display_name" says "Asha R"');
+  assert.equal(one('the last login should be a date'), 'match: "lastLogin" is the string "2026-12-01T09:30:00Z"');
+  assert.equal(one('the second factor should be true'), 'match: "second_factor" is true');
+  assert.equal(one('the first order total should be 300'), 'match: "firstOrder.total" shows 300');
+  // And a position is still a position where there is a list.
+  assert.equal(one("the last order's total should be 210"), 'match: "orders[1].total" shows 210');
+  assert.equal(one("the second order's total should be 300"), 'mismatch: "orders[1].total" shows 210');
+});
+
+test('the backend demo also works on a hosted copy, where recording other services is switched off', async () => {
+  const hosted = await startExpectServer({ EXPECT_HOSTED: '1' });
+  try {
+    const s = await hosted.api('/api/sessions', { method: 'POST', body: { mode: 'service', demo: true } });
+    assert.equal(s.target.label, 'Tapri orders API');
+    const order = { items: [{ id: 'masala-chai', qty: 2 }], coupon: 'CHAI10', customer: { name: 'Asha Rao', email: 'asha@example.com', address: '12 Lake View Road', pincode: '560001' } };
+    const res = await fetch(`${hosted.url}/__expect__/in/api/orders`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(order) });
+    assert.equal(res.status, 201);
+    assert.equal((await res.json()).order.total, 270);
+    await sleep(250);
+    const said = await hosted.api(`/api/sessions/${s.id}/utterances`, { method: 'POST', body: { text: 'a message should be posted to the kitchen channel' } });
+    const view = await hosted.api(`/api/sessions/${s.id}/stop`, { method: 'POST', body: {} });
+    const c = view.analysis.items.find((it) => it.utterance.id === said.id).checks[0];
+    assert.equal(c.status, 'mismatch');
+    assert.match(c.verdict.seen, /to "#kitchen-orders" was not delivered: Slack answered ok is false: channel_not_found/);
+    assert.deepEqual(c.suspects.map((x) => `${x.file}:${x.line}`).slice(0, 2), ['notify.js:6', 'notify.js:20'], 'with suspect code from the X-ray of the shop');
+    // Run again against the fixed build: the kitchen is told, at the right amount.
+    const again = await hosted.api(`/api/sessions/${s.id}/rerun`, { method: 'POST', body: { build: 'fixed' } });
+    const fixed = await hosted.api(`/api/sessions/${again.id}`);
+    assert.equal(fixed.analysis.items[0].checks[0].status, 'match');
+    assert.match(fixed.analysis.items[0].checks[0].verdict.seen, /to "#kitchen" says "New order #\d+: 2 × Masala Chai\. Total ₹270"/);
+    // The gateway is for the demo only there; it is not a way to reach anything else.
+    assert.equal((await fetch(`${hosted.url}/__expect__/in/api/products`)).status, 503);
+  } finally { await hosted.stop(); }
 });
 
 test('a recording made by hand, of a page only, is unchanged by any of this', () => {

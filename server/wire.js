@@ -256,6 +256,10 @@ export function createWire({ hub, config, log = () => {} }) {
     const own = LOOPBACK_HOST.test(url.hostname) && [config.port, config.proxyPort].includes(Number(url.port || 80));
     const demoChat = own && /^\/demo-chat\//.test(url.pathname);
     if (own && !demoChat) { sendJSON(res, 400, { error: 'That address is EXPECT itself.' }); req.resume(); return; }
+    // Inside a container "localhost" is the container. A service on the machine running Docker
+    // is reached as host.docker.internal, the same as for an app under test.
+    const shownHost = url.host;
+    if (config.inDocker && !own && /^(?:localhost|127\.\d+\.\d+\.\d+)$/i.test(url.hostname)) url.hostname = 'host.docker.internal';
     if (!demoChat && !allowed(req)) {
       sendJSON(res, 403, { error: config.hosted ? 'The relay is switched off on this hosted copy. Run EXPECT on your own machine.' : 'The relay only accepts traffic from this machine and its private network.' });
       req.resume();
@@ -278,11 +282,12 @@ export function createWire({ hub, config, log = () => {} }) {
     const sent = recordable(r.reqTap, reqType, req.headers['content-encoding']);
     const got = r.resTap ? recordable(r.resTap, r.resHeaders['content-type'], r.resHeaders['content-encoding']) : { text: '' };
     const soft = r.status >= 200 && r.status < 300 && got.value && typeof got.value === 'object' ? softFailure(got.value) : null;
-    const info = describeCall({ host: url.host, path: url.pathname, label });
+    const info = describeCall({ host: shownHost, path: url.pathname, label });
     const shown = new URL(url.href);
+    shown.host = shownHost;
     for (const k of [...shown.searchParams.keys()]) if (/token|key|secret|signature|password/i.test(k)) shown.searchParams.set(k, '•••');
     const x = {
-      k: 'net', t: t0, id, seq, dir: 'out', surface: 'wire', method: req.method, url: shown.href, host: url.host, peer: info.peer, words: info.words,
+      k: 'net', t: t0, id, seq, dir: 'out', surface: 'wire', method: req.method, url: shown.href, host: shownHost, peer: info.peer, words: info.words,
       noun: info.noun || undefined, status: r.status, ok: r.status >= 200 && r.status < 400 && !r.error, dur: r.dur,
       reqHeaders: maskHeaders(req.headers), resHeaders: maskHeaders(r.resHeaders)
     };
@@ -443,7 +448,8 @@ export function createWire({ hub, config, log = () => {} }) {
             if (type) init.headers['content-type'] = type;
           }
         }
-        if (pick) init.headers.cookie = [init.headers.cookie, pick].filter(Boolean).join('; ');
+        // (Whatever build the first run's browser had chosen is replaced, not added to.)
+        if (pick) init.headers.cookie = [String(init.headers.cookie || '').split(/;\s*/).filter((c) => c && !/^tapri_build=/.test(c)).join('; '), pick].filter(Boolean).join('; ');
         const st = stateOf(s);
         const before = st.seq;
         try {

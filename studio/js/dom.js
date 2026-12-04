@@ -58,7 +58,9 @@ const ICONS = {
   back: '<path d="M11 6l-6 6 6 6M5 12h14"/>',
   scan: '<path d="M4 8V5h3M20 8V5h-3M4 16v3h3M20 16v3h-3M4 12h16"/>',
   repeat: '<path d="M17 3l3 3-3 3"/><path d="M4 11V9a3 3 0 0 1 3-3h13"/><path d="M7 21l-3-3 3-3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/>',
-  select: '<path d="M6 9l6 6 6-6"/>'
+  select: '<path d="M6 9l6 6 6-6"/>',
+  send: '<path d="M4 12l16-8-6 16-3-7z"/>',
+  server: '<rect x="4" y="4" width="16" height="6" rx="1.5"/><rect x="4" y="14" width="16" height="6" rx="1.5"/><path d="M8 7h.01M8 17h.01"/>'
 };
 
 export function icon(name, size = 16) {

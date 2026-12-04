@@ -334,7 +334,8 @@ export function kindOnWire(e, S, K) {
     if (refused.length) {
       const d = refused[refused.length - 1].desc;
       return K.verdict('mismatch', expected, `${capitalize(labelOf(d))}${to(d)} was not delivered: ${d.wire.peer || 'the service'} answered ${d.failed}. It would have said ${quoteOf(d)}`, {
-        element: K.evidenceOf(d), instead: K.evidenceOf(d), assertion: { ...recipe, el: d, present: true }
+        element: K.evidenceOf(d), instead: K.evidenceOf(d), assertion: { ...recipe, el: d, present: true },
+        headline: `${capitalize(labelOf(d))}${to(d)} was not delivered (${String(d.failed).replace(/^ok is false: /, '')})`
       });
     }
     // One was sent, but somewhere else, or saying something else.

@@ -175,7 +175,7 @@ const UI_TEXT = (s) => s.length >= 3 && s.length <= 160 && /[A-Za-z]{2}/.test(s)
   !/^(?:use strict|utf-?8|text\/|application\/|content-type|no-store|keep-alive)/i.test(s);
 
 /** One pass over the lines of a file for everything that is line-local. */
-function scanLines(lines, file, ext, rec) {
+function scanLines(lines, file, ext, rec, ctx = {}) {
   const script = SCRIPT_EXT.has(ext);
   const test = isTestFile(file);
   let fn = null;
@@ -245,14 +245,24 @@ function scanLines(lines, file, ext, rec) {
       if (/[/\w]/.test(pathPart)) rec.apiCalls.push({ method, path: pathPart, file, line: no, fn });
     }
 
-    // Routes served.
-    let r = /\b(?:app|router|server|api|routes?|r|bp|blueprint)\.(get|post|put|patch|delete|all|route)\(\s*(['"`])(\/[^'"`]*)\2/i.exec(line) ||
-      /@(?:app|router|bp|api|blueprint)\.(get|post|put|patch|delete|route)\(\s*(['"])(\/[^'"]*)\2/i.exec(line) ||
-      /@(Get|Post|Put|Patch|Delete|Request)Mapping\(\s*(?:value\s*=\s*|path\s*=\s*)?(")(\/[^"]*)"/.exec(line) ||
-      /\bRoute::(get|post|put|patch|delete)\(\s*(['"])(\/?[^'"]*)\2/.exec(line);
+    // Routes served. A formatter often puts the path on a line of its own:
+    //   router.get(
+    //     '/articles/feed',
+    let routeLine = line;
+    if (/[.@:]\w+\(\s*$/.test(line) && /(?:get|post|put|patch|delete|all|route|mapping|handlefunc|handle)\(\s*$/i.test(line)) {
+      const next = (lines[i + 1] || '').trim();
+      routeLine = `${line.replace(/\s+$/, '')}${next}${/['"`]/.test(next) ? '' : (lines[i + 2] || '').trim()}`;
+    }
+    let r = /\b(?:\w*app|\w*router|\w*routes?|server|api|r|bp|blueprint|fastify|hono|srv|instance|web|restify)\.(get|post|put|patch|delete|all|route)\(\s*(['"`])(\/[^'"`]*)\2/i.exec(routeLine) ||
+      /@(?:app|router|bp|api|blueprint)\.(get|post|put|patch|delete|route)\(\s*(['"])(\/[^'"]*)\2/i.exec(routeLine) ||
+      /@(Get|Post|Put|Patch|Delete|Request)Mapping\(\s*(?:value\s*=\s*|path\s*=\s*)?(")(\/[^"]*)"/.exec(routeLine) ||
+      /\bRoute::(get|post|put|patch|delete)\(\s*(['"])(\/?[^'"]*)\2/.exec(routeLine);
     if (r) {
       const verb = r[1].toLowerCase().replace('request', 'all').replace('route', 'all');
-      rec.routes.push({ type: /^\/api\b|\/api\//.test(r[3]) || verb !== 'get' ? 'api' : 'page', method: verb === 'all' ? 'ANY' : verb.toUpperCase(), path: r[3], file, line: no, fn });
+      // A GET that renders a template or sends a file is a page; any other route a server declares is an endpoint.
+      const body = handlerBody(lines, i, ext);
+      const page = verb === 'get' && !/^\/api\b|\/api\//.test(r[3]) && /\b(?:res\.render|render_template|TemplateResponse|HTMLResponse|sendFile|send_file|render\(|view\(|\.html\b)/.test(body);
+      rec.routes.push({ type: page ? 'page' : 'api', method: verb === 'all' ? 'ANY' : verb.toUpperCase(), path: r[3], file, line: no, fn });
     } else {
       // Hand-rolled routing: `route === '/api/orders' && req.method === 'POST'`
       const verb = /={2,3}\s*['"](GET|POST|PUT|PATCH|DELETE)['"]|['"](GET|POST|PUT|PATCH|DELETE)['"]\s*={2,3}/.exec(line);
@@ -271,8 +281,8 @@ function scanLines(lines, file, ext, rec) {
     }
     const rr = /<Route\b[^>]*\bpath\s*=\s*(['"])([^'"]+)\1/.exec(line);
     if (rr) rec.routes.push({ type: 'page', method: 'GET', path: rr[2].startsWith('/') ? rr[2] : '/' + rr[2], file, line: no, fn });
-    if (!r) backendRoutes(line, lines, i, file, no, fn, ext, rec);
-    outbound(line, file, no, fn, rec);
+    if (!r) backendRoutes(routeLine, lines, i, file, no, fn, ext, rec);
+    outbound(line, file, no, fn, rec, ctx);
 
     // Configuration the service reads from its environment.
     const erx = /\bprocess\.env\.([A-Z][A-Z0-9_]{2,})|\bprocess\.env\[\s*['"]([A-Z][A-Z0-9_]{2,})['"]\s*\]|\bos\.environ(?:\.get)?[\[(]\s*['"]([A-Z][A-Z0-9_]{2,})['"]|\bos\.getenv\(\s*['"]([A-Z][A-Z0-9_]{2,})['"]|\bos\.Getenv\(\s*"([A-Z][A-Z0-9_]{2,})"|\bENV(?:\.fetch)?[\[(]\s*['"]([A-Z][A-Z0-9_]{2,})['"]|\bSystem\.getenv\(\s*"([A-Z][A-Z0-9_]{2,})"|\benv\(\s*['"]([A-Z][A-Z0-9_]{2,})['"]|\bEnvironment\.GetEnvironmentVariable\(\s*"([A-Z][A-Z0-9_]{2,})"|\bimport\.meta\.env\.([A-Z][A-Z0-9_]{2,})/g;
@@ -312,6 +322,36 @@ function scanLines(lines, file, ext, rec) {
 
 const HTTP_VERB = /^(?:get|post|put|patch|delete|head|options)$/i;
 
+/** The lines of the handler a route declaration introduces: its own, not the next route's. */
+function handlerBody(lines, i, ext) {
+  const out = [lines[i]];
+  if (ext === '.py' || ext === '.rb') {
+    // A decorator, then a function whose body is indented under it.
+    const indent = lines[i].search(/\S/);
+    let seenDef = false;
+    for (let k = i + 1; k < lines.length && k < i + 16; k++) {
+      const line = lines[k];
+      if (!line.trim()) continue;
+      const at = line.search(/\S/);
+      if (at <= indent) {
+        if (!seenDef && /^\s*(?:@|(?:async\s+)?def\b)/.test(line)) { if (/def\b/.test(line)) seenDef = true; out.push(line); continue; }
+        break;
+      }
+      out.push(line);
+    }
+    return out.join(' ');
+  }
+  // A call: everything up to the bracket that closes it.
+  let depth = 0;
+  let opened = false;
+  for (let k = i; k < lines.length && k < i + 16; k++) {
+    if (k > i) out.push(lines[k]);
+    for (const ch of lines[k]) { if (ch === '(') { depth++; opened = true; } else if (ch === ')') depth--; }
+    if (opened && depth <= 0) break;
+  }
+  return out.join(' ');
+}
+
 /**
  * Routes as backends in other languages and frameworks declare them, and the handlers of chat
  * bots, which are routes too: an event, a slash command or a button is something that arrives.
@@ -326,7 +366,7 @@ function backendRoutes(line, lines, i, file, no, fn, ext, rec) {
   }
   // Django: path('orders/<int:pk>/', views.order), re_path(r'^orders/$', ...)
   if (ext === '.py' && (m = /\b(?:path|re_path|url)\(\s*r?(['"])\^?([^'"]*?)\$?\1\s*,/.exec(line)) && !/^https?:/.test(m[2])) {
-    return push('ANY', '/' + m[2].replace(/<(?:\w+:)?(\w+)>/g, ':$1').replace(/\(\?P<(\w+)>[^)]*\)/g, ':$1'));
+    return push('ANY', '/' + m[2].replace(/\(\?P<(\w+)>[^)]*\)/g, ':$1').replace(/<(?:\w+:)?(\w+)>/g, ':$1'));
   }
   // Rails: get '/orders', to: 'orders#index'; resources :orders
   if (ext === '.rb') {
@@ -359,7 +399,7 @@ function backendRoutes(line, lines, i, file, no, fn, ext, rec) {
 
 // Client libraries of well-known services: the call says which service it is.
 const SDK_CALLS = [
-  [/\bchat[._]postMessage\(|\bchat_postMessage\(|\bchat\.postEphemeral\(|\brespond\(|\bsay\(\s*[{'"`]|\bPostMessage\(|\bslack\w*\.(?:send|post|notify)\w*\(/, 'Slack', 'message'],
+  [/\bchat[._]postMessage\(|\bchat_postMessage\(|\bchat\.postEphemeral\(|\bPostMessage\(|\bslack\w*\.(?:send|post|notify)\w*\(/, 'Slack', 'message'],
   [/\breactions[._]add\(|\breactions_add\(/, 'Slack', 'reaction'],
   [/\bviews[._](?:open|push|update|publish)\(|\bviews_(?:open|push|update|publish)\(/, 'Slack', 'modal'],
   [/\bstripe\.(?:charges|paymentIntents|refunds|customers|subscriptions|checkout\.sessions)\.\w+\(|\bstripe\.(?:Charge|PaymentIntent|Refund|Customer|Subscription)\.\w+\(/, 'Stripe', 'payment'],
@@ -377,8 +417,13 @@ const SDK_CALLS = [
 const HTTP_CLIENT = /\b(?:fetch\w*|axios(?:\.\w+)?|got(?:\.\w+)?|ky(?:\.\w+)?|superagent\.\w+|requests\.(?:get|post|put|patch|delete|request)|httpx\.(?:get|post|put|patch|delete|request)|session\.(?:get|post|put|patch|delete)|aiohttp\.\w+|urllib\.request\.\w+|http\.(?:Get|Post|NewRequest|PostForm)|client\.(?:Do|Get|Post)|HttpClient\.\w+|RestTemplate\.\w+|WebClient\.\w+|Net::HTTP\.\w+|HTTParty\.\w+|Faraday\.\w+|curl_init|Http::\w+|Guzzle\w*)\s*\(/;
 
 /** Calls a service makes to something else: by client library, by URL, or by a path under a configured base URL. */
-function outbound(line, file, no, fn, rec) {
+function outbound(line, file, no, fn, rec, ctx = {}) {
   if (line.length > 600 || /\bnew URL\(|\bURL\(|^\s*(?:\/\/|#|\*)/.test(line)) return;
+  // In a Slack app the handler's own say() and respond() are how it answers.
+  if (ctx.slack && /(?:^|[\s(=])(?:await\s+)?(?:say|respond)\(/.test(line) && !/\b(?:def|function|async def)\s+\w*\(/.test(line)) {
+    rec.outbound.push({ service: 'Slack', noun: 'message', how: 'sdk', file, line: no, fn });
+    return;
+  }
   for (const [rx, service, noun] of SDK_CALLS) {
     if (rx.test(line)) { rec.outbound.push({ service, noun, how: 'sdk', file, line: no, fn }); return; }
   }
@@ -475,6 +520,42 @@ function fileRoutes(files, routes) {
 }
 
 /**
+ * A router is often declared with a prefix, or mounted under one somewhere else:
+ *   router = APIRouter(prefix="/items")             (FastAPI, same file)
+ *   bp = Blueprint('orders', __name__, url_prefix='/orders')   (Flask, same file)
+ *   app.use('/api/users', usersRouter)              (Express, another file)
+ *   api.include_router(items.router, prefix="/items")          (FastAPI, another file)
+ * Without it "/{id}" in items.py and "/{id}" in users.py look the same.
+ */
+function applyPrefixes(files, routes) {
+  const own = new Map();       // file -> prefix declared in that file
+  const mounts = [];           // { name, prefix }: something mounted under a prefix, by name
+  for (const f of files) {
+    if (isTestFile(f.path) || f.content.length > 300000) continue;
+    const same = /\b(?:APIRouter|Blueprint)\([^)]*?\b(?:prefix|url_prefix)\s*=\s*(['"])(\/[^'"]*)\1/.exec(f.content);
+    if (same) own.set(f.path, same[2]);
+    const rx = /\.(?:use|include_router|register_blueprint|route|mount)\(\s*(?:(['"`])(\/[^'"`]*)\1\s*,\s*([A-Za-z_$][\w$.]*)|([A-Za-z_$][\w$.]*)\s*,[^)]*?\b(?:prefix|url_prefix)\s*=\s*(['"])(\/[^'"]*)\5)/g;
+    let m;
+    while ((m = rx.exec(f.content))) {
+      const name = (m[3] || m[4] || '').split('.').filter((p) => !/^(?:router|routes|bp|blueprint|app|api)$/i.test(p)).pop() || (m[3] || m[4] || '').split('.')[0];
+      const prefix = m[2] || m[6];
+      if (name && prefix && prefix !== '/') mounts.push({ name: name.replace(/(?:Router|Routes|Controller|Blueprint|_router|_routes|_bp|_blueprint)$/i, '').toLowerCase(), prefix });
+    }
+  }
+  const join = (a, b) => `${a.replace(/\/+$/, '')}/${b.replace(/^\/+/, '')}`.replace(/\/+$/, '') || '/';
+  for (const r of routes) {
+    if (r.type === 'event' || r.prefixed) continue;
+    let prefix = own.get(r.file) || '';
+    // Mounted elsewhere under a name that matches this file: users.py, users.routes.ts, userRouter.js.
+    const base = path.posix.basename(r.file).replace(/\.[^.]+$/, '').replace(/[._-]?(?:router|routes|controller|blueprint|api|views|handlers?)$/i, '').toLowerCase();
+    const dir = path.posix.basename(path.posix.dirname(r.file)).toLowerCase();
+    const mount = mounts.find((x) => x.name && (x.name === base || x.name === `${base}s` || `${x.name}s` === base || (/^(?:index|main|router|routes)$/.test(base) && x.name === dir)));
+    if (mount) prefix = join(mount.prefix, prefix);
+    if (prefix && !r.path.startsWith(prefix)) { r.path = join(prefix, r.path); r.prefixed = true; }
+  }
+}
+
+/**
  * @param {{ path: string, content: string }[]} files
  * @returns raw records, each tagged with file and line
  */
@@ -495,8 +576,9 @@ export function extract(files) {
       if (SCRIPT_EXT.has(ext)) scanHyperscript(f.content, f.path, toLine, rec.elements, fileBindings);
     }
     rec.bindings.set(f.path, fileBindings);
-    scanLines(lines, f.path, ext, rec);
+    scanLines(lines, f.path, ext, rec, { slack: /slack[-_]bolt|@slack\/bolt|slack[-_]sdk|@slack\/web-api|slack-go\/slack|slackclient/.test(f.content) });
   }
   fileRoutes(files, rec.routes);
+  applyPrefixes(files, rec.routes);
   return rec;
 }

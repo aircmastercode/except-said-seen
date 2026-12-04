@@ -16,7 +16,8 @@ import { evaluate } from './evaluate.js';
 import { buildSteps, triggerPhrase } from './steps.js';
 import { resolve, makeScene } from './resolve.js';
 import { truncate, formatNumber, tokenize, stem as stemWord, capitalize } from './text.js';
-import { SERVICE_NAMES } from './services.js';
+import { SERVICE_NAMES, describeCall } from './services.js';
+import { parseBody, pick } from './wire.js';
 import { STATE_WORDS } from './lexicon.js';
 
 export const GRACE_MS = 1200;      // how long after settling the page may still catch up
@@ -177,13 +178,26 @@ function publicExpectation(e) {
 
 const clipBody = (s, n) => (typeof s === 'string' && s.length > n ? `${s.slice(0, n)}…` : s);
 
+/** For a call that carries words for a person (a message, an email): what it says and where it goes. */
+function sentWords(n) {
+  let path = '';
+  try { path = new URL(n.url).pathname; } catch { path = String(n.url || ''); }
+  const info = describeCall({ host: n.host, path, label: n.label });
+  if (!info.message || !n.reqBody) return {};
+  const body = parseBody(n.reqBody, n.reqType);
+  if (body.kind !== 'json' && body.kind !== 'form') return {};
+  const first = (paths) => { for (const p of paths) { const v = pick(body.value, p); if ((typeof v === 'string' && v.trim()) || typeof v === 'number') return String(v); } return undefined; };
+  return { says: clipBody(first(info.text), 400), to: first(info.to) };
+}
+
 /** The traffic of a recorded service, for the studio: requests in, calls out, log lines. */
 function wireView(world, stepOfAction) {
   const exchanges = world.net.filter((n) => n.dir).slice(-200).map((n) => ({
     id: n.id, t: n.t, dir: n.dir, method: n.method || 'GET', url: n.url, peer: n.peer, noun: n.noun, status: n.status, error: n.error,
     dur: n.dur, soft: n.soft, step: n.dir === 'in' ? stepOfAction.get(n.id) ?? null : null,
     reqBody: clipBody(n.reqBody, 4000), resBody: clipBody(n.resBody, 8000), reqNote: n.reqNote, resNote: n.resNote,
-    resType: n.resType ? String(n.resType).split(';')[0] : undefined
+    resType: n.resType ? String(n.resType).split(';')[0] : undefined,
+    ...(n.dir === 'out' ? sentWords(n) : {})
   }));
   const logs = world.logs.filter((l) => l.surface === 'wire').slice(-300).map((l) => ({ t: l.t, level: l.level, text: truncate(l.text, 400), source: l.source }));
   return { service: world.service || null, exchanges, logs };
@@ -293,7 +307,7 @@ export function analyze(session, opts = {}) {
           afterStep: trig ? stepOfAction.get(trig.id) ?? null : (steps.length ? 1 : null)
         };
       }
-      if (verdict.status === 'mismatch') check.headline = headlineOf(check);
+      if (verdict.status === 'mismatch') check.headline = verdict.headline || headlineOf(check);
       return check;
     });
     const timed = checks.find((c) => c.timing);

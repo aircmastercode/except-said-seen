@@ -3,7 +3,7 @@
 
 import { CORS, send, sendJSON, sendText, readJSON, openSSE } from './http.js';
 import { scanSource } from './xray/index.js';
-import { DEMO_SCRIPT } from './demo-script.js';
+import { DEMO_SCRIPT, SERVICE_DEMO_SCRIPT, SERVICE_DEMO_PRESETS } from './demo-script.js';
 import { parseUtterance } from '../engine/index.js';
 import { llmStatus } from './integrations/llm.js';
 
@@ -63,6 +63,7 @@ function statusOf(ctx) {
     port: config.port,
     proxy: { enabled: true, host: 'app.localhost', port: config.proxyPort || null, target: state.targetLabel || null },
     demo: { path: '/shop/', name: 'Tapri demo shop' },
+    wire: { gateway: '/__expect__/in', relay: '/__expect__/relay', log: '/__expect__/log', observe: '/__expect__/observe', enabled: !config.hosted },
     host: { serverless: Boolean(config.serverless), hosted: Boolean(config.hosted) },
     voice: {
       wisprFlow: { status: 'ready', needsKey: false, note: 'The voice input. Dictate with the Wispr Flow desktop app; EXPECT takes the text Flow types. No key needed.' },
@@ -236,7 +237,11 @@ export async function handleApi(req, res, ctx) {
     return true;
   }
 
-  if (p === '/api/demo-script' && m === 'GET') { sendJSON(res, 200, DEMO_SCRIPT); return true; }
+  if (p === '/api/demo-script' && m === 'GET') {
+    if (url.searchParams.get('kind') === 'service') sendJSON(res, 200, { ...SERVICE_DEMO_SCRIPT, presets: SERVICE_DEMO_PRESETS });
+    else sendJSON(res, 200, DEMO_SCRIPT);
+    return true;
+  }
 
   if (p === '/api/parse' && m === 'POST') {
     const body = await readJSON(req, 64 * 1024);

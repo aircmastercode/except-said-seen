@@ -4,10 +4,12 @@
 import { h, clear, icon, STATUS, clock } from './dom.js';
 import { api, openStream, MOUNT } from './api.js';
 import { Driver, scriptFromAnalysis } from './driver.js';
-import { renderReport, SOURCE_LABEL } from './report.js';
+import { renderReport, SOURCE_LABEL, reqName } from './report.js';
+import { mountWireStage } from './wire-stage.js';
 import { parseUtterance } from '../../engine/parse.js';
 
-const STEP_ICON = { open: 'open', goto: 'open', reload: 'reload', back: 'back', click: 'click', dblclick: 'click', fill: 'type', key: 'key', select: 'select', check: 'check', uncheck: 'x', upload: 'download' };
+const STEP_ICON = { open: 'open', goto: 'open', reload: 'reload', back: 'back', click: 'click', dblclick: 'click', fill: 'type', key: 'key', select: 'select', check: 'check', uncheck: 'x', upload: 'download', request: 'send', service: 'server', said: 'mic' };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function mountSession(root, id, ctx) {
   let view = null;
@@ -15,6 +17,7 @@ export function mountSession(root, id, ctx) {
   let disposed = false;
   let frame = null;
   let driver = null;
+  let wire = null;              // the stage of a recorded service (no page, so no frame and no driver)
   let run = null;               // { i, total, label, error }
   let baseline = null;
   let closeStream = null;
@@ -78,6 +81,10 @@ export function mountSession(root, id, ctx) {
 
   // ---- the app frame --------------------------------------------------------
   function buildStage() {
+    if (view.target && view.target.mode === 'service') {
+      wire = mountWireStage(stage, view, ctx);
+      return;
+    }
     const src = frameSrc(view);
     if (!src) {
       const origin = location.origin;
@@ -131,7 +138,7 @@ export function mountSession(root, id, ctx) {
       run.i = i + 1;
       run.label = step.type === 'say' ? `Saying: "${step.text}"` : step.type === 'wait' ? 'Waiting for the app…' : (step.label || step.type);
       renderRunBar();
-      const res = await driver.step(step);
+      const res = driver ? await driver.step(step) : await serviceStep(step);
       if (!res.ok) { run.error = `${run.label}: ${res.error || 'the step failed'}`; break; }
     }
     const failed = run && run.error;
@@ -143,7 +150,50 @@ export function mountSession(root, id, ctx) {
     renderRunBar();
   }
 
+  /** One step of a script against a service: a request through the gateway, or a sentence. */
+  async function serviceStep(step) {
+    if (step.type === 'wait') { await sleep(step.ms || 400); return { ok: true }; }
+    if (step.type === 'request') {
+      if (wire) wire.fill(step);
+      await sleep(500);
+      const r = wire ? await wire.send(step) : { ok: false, error: 'the stage is not ready' };
+      await sleep(900);                                   // the response, and what it set off, settle
+      return r;
+    }
+    if (step.type === 'say') {
+      // The words appear as they would when dictated, then go in like any others.
+      const input = composer.querySelector('.say-input');
+      if (input) {
+        input.value = '';
+        for (const ch of step.text) { if (disposed || (run && run.cancelled)) break; input.value += ch; input.dispatchEvent(new Event('input')); await sleep(16); }
+        await sleep(350);
+        input.value = '';
+        input.dispatchEvent(new Event('input'));
+      }
+      try { await api.say(id, step.text, 'script'); } catch (err) { return { ok: false, error: err.message }; }
+      await sleep(step.hold || 1500);
+      return { ok: true };
+    }
+    return { ok: true };
+  }
+
   async function rerun(fixed) {
+    if (view.target && view.target.mode === 'service') {
+      // The server sends the same requests again and says the same things.
+      run = { i: 1, total: 1, label: fixed ? 'Sending the requests again, to the fixed build…' : 'Sending the requests again…', error: null };
+      renderRunBar();
+      try {
+        const made = await api.rerun(id, fixed ? { build: 'fixed' } : {});
+        run = null;
+        renderRunBar();
+        location.hash = `#/s/${made.id}`;
+      } catch (err) {
+        run = null;
+        renderRunBar();
+        alertBar(err.message);
+      }
+      return;
+    }
     try {
       const script = scriptFromAnalysis(view.analysis);
       const t = view.target || {};
@@ -248,12 +298,13 @@ export function mountSession(root, id, ctx) {
     const entries = [];
     for (const s of a.steps) entries.push({ t: s.t, node: () => h('li', { class: 'entry step' }, h('div', { class: 'entry-time' }, clock(s.t - t0)), h('div', { class: 'entry-body' }, icon(STEP_ICON[s.type] || 'click', 14), h('span', {}, s.text))) });
     for (const it of a.items) entries.push({ t: it.utterance.t1, node: () => sayEntry(it, t0) });
-    for (const r of a.observations.failedRequests) entries.push({ t: r.t, node: () => h('li', { class: 'entry obs' }, h('div', { class: 'entry-time' }, clock(r.t - t0)), h('div', { class: 'entry-body' }, icon('net', 13), h('code', {}, `${r.method || 'GET'} ${r.url}`), h('span', { class: 'bad' }, r.error ? ' failed' : ` ${r.status}`))) });
+    for (const r of a.observations.failedRequests) entries.push({ t: r.t, node: () => h('li', { class: 'entry obs' }, h('div', { class: 'entry-time' }, clock(r.t - t0)), h('div', { class: 'entry-body' }, icon('net', 13), h('code', {}, reqName(r)), h('span', { class: 'bad' }, r.error ? ' failed' : ` ${r.status}${r.soft ? `, but ${r.soft}` : ''}`))) });
     for (const e of a.observations.consoleErrors) entries.push({ t: e.t, node: () => h('li', { class: 'entry obs' }, h('div', { class: 'entry-time' }, clock(e.t - t0)), h('div', { class: 'entry-body' }, icon('bug', 13), h('code', {}, e.text))) });
     entries.sort((x, y) => x.t - y.t);
     if (!entries.length) {
+      const service = view.target && view.target.mode === 'service';
       return h('div', { class: 'empty-panel' },
-        h('p', {}, view.recording ? 'Recording. Use the app on the left; every action lands here.' : 'Nothing was recorded.'),
+        h('p', {}, view.recording ? (service ? 'Recording. Send a request on the left; every one lands here.' : 'Recording. Use the app on the left; every action lands here.') : 'Nothing was recorded.'),
         view.recording ? h('p', { class: 'dim' }, 'When something should be a certain way, say so out loud.') : null);
     }
     return h('ol', { class: 'timeline' }, entries.map((e) => e.node()));
@@ -267,7 +318,7 @@ export function mountSession(root, id, ctx) {
     const keep = shownTab === tab ? body.scrollTop : 0;
     shownTab = tab;
     if (tab === 'report') {
-      const demo = view.target && view.target.mode === 'demo';
+      const demo = view.target && (view.target.mode === 'demo' || view.target.demo);
       clear(body, renderReport(view, {
         baseline,
         exportCache, exportTab, onExportTab: (k) => { exportTab = k; },
@@ -316,8 +367,8 @@ export function mountSession(root, id, ctx) {
     clear(composer,
       h('div', { class: 'voice-help' },
         icon('mic', 14),
-        h('span', {}, 'Voice is Wispr Flow. Tap ', h('kbd', {}, 'Ctrl'), ', then hold ', h('kbd', {}, mac ? 'Fn' : 'Ctrl+Win'), ' and say what you expect.',
-          ctx.status.voice.wisprApi.status === 'ready' ? [' Or hold ', h('kbd', {}, mac ? 'Option' : 'Alt'), ' to talk through the Wispr Flow API.'] : null)),
+        h('span', {}, 'Voice is Wispr Flow. Tap ', h('kbd', {}, 'Ctrl'), ', then hold ', h('kbd', {}, mac ? 'Fn' : 'Ctrl+Win'), view.target && view.target.mode === 'service' ? ' and say what the service should have done.' : ' and say what you expect.',
+          ctx.status.voice.wisprApi.status === 'ready' && !(view.target && view.target.mode === 'service') ? [' Or hold ', h('kbd', {}, mac ? 'Option' : 'Alt'), ' to talk through the Wispr Flow API.'] : null)),
       h('form', { class: 'say-form', onsubmit: (e) => { e.preventDefault(); clearTimeout(pasteTimer); submit(); } },
         input,
         h('button', { class: 'btn primary', type: 'submit' }, 'Add')),
@@ -328,6 +379,7 @@ export function mountSession(root, id, ctx) {
     if (disposed) return;
     const wasRecording = view && view.recording;
     view = v;
+    if (wire) wire.update(view);
     el.dataset.mode = view.recording ? 'recording' : 'review';
     if (!view.recording && wasRecording !== false && tab === 'timeline' && wasRecording) tab = 'report';
     renderControls();
@@ -377,6 +429,7 @@ export function mountSession(root, id, ctx) {
     if (!queued && view.recording && driver && view.target && view.target.rerunOf && !view.events) {
       try { queued = { script: scriptFromAnalysis((await api.session(view.target.rerunOf)).analysis) }; } catch { queued = null; }
     }
+    if (queued && view.recording && wire) { runScript(queued.script, { restoreBuild: queued.restoreBuild }); return; }
     if (queued && view.recording && driver) {
       // Wait until the recorder in the frame is up and recording, then drive it.
       let hello = driver.lastHello && driver.lastHello.recording ? driver.lastHello : await driver.waitHello(15000, (m) => m.recording);
@@ -394,7 +447,10 @@ export function mountSession(root, id, ctx) {
     if (e.key === 'Control' && !e.repeat) { tap.at = Date.now(); tap.clean = true; } else tap.clean = false;
   };
   const onKeyUp = (e) => {
-    if (e.key === 'Control' && tap.clean && Date.now() - tap.at < 450 && view && view.recording && driver && !run) driver.post('arm');
+    if (e.key === 'Control' && tap.clean && Date.now() - tap.at < 450 && view && view.recording && !run) {
+      if (driver) driver.post('arm');
+      else { const input = composer.querySelector('.say-input'); if (input) input.focus(); }
+    }
     tap.clean = false;
   };
   const onPointer = () => { tap.clean = false; };
@@ -429,5 +485,6 @@ export function mountSession(root, id, ctx) {
     if (closeStream) closeStream();
     if (timer) clearInterval(timer);
     if (driver) driver.dispose();
+    if (wire) wire.dispose();
   };
 }
