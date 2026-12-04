@@ -33,9 +33,11 @@ const CONTRACTIONS = [
 
 const FILLERS = /\b(?:um+|uh+|erm+|hmm+|you know|i mean|basically|actually|literally|honestly|obviously|of course|kind of|sort of|i think|i guess|i believe|i suppose|probably|maybe|perhaps|please|ideally|technically|logically|normally|usually|typically|really|simply|definitely|certainly|surely|clearly)\b,?/g;
 
-// Stands for "'s" while a sentence is being taken apart: "chitra zposs status" is "the status of chitra".
-const POSS = 'zposs';
-const unmark = (v) => (typeof v === 'string' ? v.replace(new RegExp(` ?${POSS}\\b`, 'g'), "'s") : v);
+// Stands for "'s" while a sentence is being taken apart, so that "chitra's status" can become
+// "the status of chitra" once the subject is known. A private-use character: nothing a person
+// says or types contains it, and no word pattern matches it.
+const POSS = '\uE000';
+const unmark = (v) => (typeof v === 'string' && v.includes(POSS) ? v.split(` ${POSS}`).join("'s").split(POSS).join("'s") : v);
 function unmarkAll(o, seen = new Set()) {
   if (!o || typeof o !== 'object' || seen.has(o)) return o;
   seen.add(o);
@@ -55,7 +57,8 @@ const MEASURE = '(?:quantit\\w*|qty|counts?|numbers?|nos|pcs|pieces?|units?|in n
 /** Pull quoted strings out so later normalisation cannot damage them. */
 function protectQuotes(raw) {
   const quotes = [];
-  let s = raw.replace(/[\u201C\u201D\u201F]/g, '"').replace(/[\u2018\u2019\u201B]/g, "'");
+  // Nothing typed may look like the placeholder that stands in for a quotation below.
+  let s = raw.replace(/qzq(\d+)qzq/gi, 'qzq $1 qzq').replace(/[\u201C\u201D\u201F]/g, '"').replace(/[\u2018\u2019\u201B]/g, "'");
   s = s.replace(/"([^"]{1,300})"|`([^`]{1,300})`|(?<=^|[\s(,:])'([^']{1,300})'(?=$|[\s),.:;!?])/g, (m, a, b, c) => {
     quotes.push(a ?? b ?? c);
     return ` qzq${quotes.length - 1}qzq `;
@@ -70,7 +73,8 @@ function restoreQuotes(s, quotes) {
 function preprocess(input) {
   let s = input.toLowerCase();
   for (const [rx, to] of CONTRACTIONS) s = s.replace(rx, to);
-  s = s.replace(/(\w)'s\b/g, `$1 ${POSS}`);     // possessives: "product's price" -> "product zposs price", until the target is built
+  s = s.replace(/[\uE000-\uF8FF]/g, ' ');           // nothing typed may look like the marker below
+  s = s.replace(/(\w)'s\b/g, `$1 ${POSS}`);     // possessives: "product's price" keeps its "'s", as a marker, until the target is built
   s = s.replace(/[\u2013\u2014]/g, ', ').replace(/\s-\s/g, ', ');
   s = s.replace(/[!?]+/g, ' ').replace(/[()[\]{}]/g, ' ');
   s = s.replace(/(\d),(?=\d{2,3}(?:\D|$))/g, '$1'); // 1,499 -> 1499 ; 1,49,999 -> 149999
@@ -287,6 +291,7 @@ function canonicalize(input) {
 // ---------------------------------------------------------------------------
 
 const ORDINALS = {
+  __proto__: null,
   first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5,
   sixth: 6, '6th': 6, seventh: 7, '7th': 7, eighth: 8, '8th': 8, ninth: 9, '9th': 9, tenth: 10, '10th': 10,
   last: -1, final: -1
@@ -318,9 +323,9 @@ export function makeTarget(phraseIn) {
   const said = squash(phraseIn);
   let phrase = said.replace(/^(?:the|a|an|my|our|your|its|their|some|any) /, '').trim();
   // "Chitra Iyer's status" is "the status of Chitra Iyer".
-  const owned = new RegExp(`^(.+?) ${POSS} (.+)$`).exec(phrase);
-  if (owned) phrase = `${owned[2]} of ${owned[1]}`;
-  phrase = phrase.replace(new RegExp(` ?${POSS}\\b`, 'g'), '').trim();
+  const owner = phrase.indexOf(` ${POSS} `);
+  if (owner > 0) phrase = `${phrase.slice(owner + 3)} of ${phrase.slice(0, owner)}`;
+  phrase = phrase.split(POSS).join(' ').replace(/\s+/g, ' ').trim();
   const target = { phrase };
   // "the delete button" names something; "user deleted" may simply be words on the page.
   if (phrase !== said) target.article = true;
@@ -456,7 +461,7 @@ const CMP_RULES = [
   [new RegExp(`^(?:different from|other than|anything but) (.+)$`), 'ne'],
   [new RegExp(`^(?:exactly|equal to|equals|precisely|only|still) (.+)$`), 'eq']
 ];
-const CMP_FLIP = { gt: 'lte', gte: 'lt', lt: 'gte', lte: 'gt', eq: 'ne', ne: 'eq', approx: 'ne' };
+const CMP_FLIP = { __proto__: null, gt: 'lte', gte: 'lt', lt: 'gte', lte: 'gt', eq: 'ne', ne: 'eq', approx: 'ne' };
 
 /**
  * Parse the complement of "should be ..." / "should say ..." as a value.
@@ -734,6 +739,7 @@ const ARTICLE = /^(?:a|an|the|some|any|one|my|our|this|that) /;
 const SAYS_NONE = /^no (?:[a-z0-9]+ ){1,4}(?:match|matches|matched|matching|found|available|yet|exist|exists|to (?:show|display|see|list|report)|here|for (?:this|that|your|the|these)|is|are|was|were|have|has|can|could)\b|^nothing (?:[a-z]+ ){0,2}(?:here|found|yet|available|matches|matched|to (?:show|display|see|do|report)|in (?:your|the|this))\b/;
 
 const COUNT_BOUND = {
+  __proto__: null,
   'exactly': 'eq', 'only': 'eq', 'just': 'eq', 'at least': 'gte', 'at most': 'lte', 'more than': 'gt', 'less than': 'lt', 'fewer than': 'lt',
   'no more than': 'lte', 'not more than': 'lte', 'no less than': 'gte', 'no fewer than': 'gte', 'not less than': 'gte', 'not fewer than': 'gte',
   'up to': 'lte', 'a minimum of': 'gte', 'minimum': 'gte', 'a maximum of': 'lte', 'maximum': 'lte', 'over': 'gt', 'above': 'gt', 'under': 'lt', 'below': 'lt'
@@ -1664,7 +1670,7 @@ function parseSentence(sentenceRaw, env) {
 // Describing an expectation before it has been resolved against a page
 // ---------------------------------------------------------------------------
 
-const OP_WORDS = { eq: 'is', ne: 'is not', gt: 'is more than', gte: 'is at least', lt: 'is less than', lte: 'is at most', approx: 'is about' };
+const OP_WORDS = { __proto__: null, eq: 'is', ne: 'is not', gt: 'is more than', gte: 'is at least', lt: 'is less than', lte: 'is at most', approx: 'is about' };
 
 function targetLabel(t) {
   if (!t) return 'the page';
@@ -1737,7 +1743,30 @@ export function describeExpectation(e) {
 // Said while pointing: "... written over here", "... on it". It says where, not what.
 const POINTING_TAIL = /(?:[, ]+(?:written|shown|displayed|mentioned|printed))?[, ]+(?:(?:over|right|up|down|out) )?(?:here|there)$|[, ]+(?:written |shown |displayed |printed )?on (?:it|this|that|top)$|[, ]+(?:written|shown|displayed|printed)$/i;
 
-const CONFIDENCE = { modal: 0.9, indicative: 0.72, elliptical: 0.62 };
+const CONFIDENCE = { __proto__: null, modal: 0.9, indicative: 0.72, elliptical: 0.62 };
+
+const QUOTE_MARK = /qzq\d+qzq/;
+
+/**
+ * A name given in quotes - the "Place order" button, when I click "Pay" - is still a name. The
+ * quotation was set aside while the sentence was taken apart; put it back and read the target again.
+ */
+function requote(e, quotes) {
+  const again = (t) => {
+    if (!t || typeof t.phrase !== 'string' || !QUOTE_MARK.test(t.phrase)) return t;
+    const fresh = makeTarget(restoreQuotes(t.phrase, quotes).toLowerCase());
+    for (const k of ['article', 'deictic', 'ordinal', 'quant', 'pick', 'path']) if (t[k] !== undefined && fresh[k] === undefined) fresh[k] = t[k];
+    return fresh;
+  };
+  if (e.target) e.target = again(e.target);
+  if (e.valueRef) e.valueRef = again(e.valueRef);
+  if (e.on) e.on = again(e.on);
+  if (e.cond && typeof e.cond.phrase === 'string' && QUOTE_MARK.test(e.cond.phrase)) {
+    e.cond.phrase = restoreQuotes(e.cond.phrase, quotes).toLowerCase();
+    e.cond.tokens = contentTokens(e.cond.phrase);
+  }
+  for (const k of ['literal', 'full', 'about']) if (typeof e[k] === 'string' && QUOTE_MARK.test(e[k])) e[k] = restoreQuotes(e[k], quotes);
+}
 
 /** Words written with a capital in mid-sentence ("Kavya Das"): names, in lower case. */
 function properNouns(original) {
@@ -1788,6 +1817,7 @@ export function parseUtterance(raw) {
   const real = expectations.filter((e) => e.kind !== 'note');
   const kept = real.length ? real.concat(expectations.filter((e) => e.kind === 'note' && e.why && /vague|colours/.test(e.why))) : expectations.slice(0, 1);
 
+  for (const e of kept) requote(e, quotes);
   kept.forEach((e, i) => {
     e.index = i;
     if (e.kind === 'note') {

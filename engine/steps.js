@@ -4,7 +4,7 @@ import { labelOf, nameOf, isInteractive, isGeneratedId } from './describe.js';
 import { pathOf } from './world.js';
 import { truncate, squash } from './text.js';
 
-const KEY_NAMES = { ' ': 'Space', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowLeft: 'Left arrow', ArrowRight: 'Right arrow', Escape: 'Escape', Enter: 'Enter' };
+const KEY_NAMES = { __proto__: null, ' ': 'Space', ArrowUp: 'Up arrow', ArrowDown: 'Down arrow', ArrowLeft: 'Left arrow', ArrowRight: 'Right arrow', Escape: 'Escape', Enter: 'Enter' };
 
 function keyName(a) {
   const mods = (a.mods || []).map((m) => ({ ctrl: 'Ctrl', meta: 'Cmd', alt: 'Alt', shift: 'Shift' }[m] || m));

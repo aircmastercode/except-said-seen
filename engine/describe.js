@@ -3,6 +3,7 @@
 import { squash, truncate, tokenize, capitalize } from './text.js';
 
 const ROLE_NOUN = {
+  __proto__: null,
   button: 'button', link: 'link', textbox: 'field', searchbox: 'search field', spinbutton: 'field',
   checkbox: 'checkbox', radio: 'radio button', combobox: 'dropdown', listbox: 'list', switch: 'switch',
   tab: 'tab', img: 'image', heading: 'heading', dialog: 'dialog', alertdialog: 'dialog', alert: 'message',

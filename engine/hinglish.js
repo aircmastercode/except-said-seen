@@ -39,6 +39,7 @@ const TRAILING_AUX = / (?:tha|thi|the|hai|hain|ho|na|yaar|bhai)$/;
 
 // English verb + "hona": "disable hona chahiye" = "should be disabled".
 const VERB_HONA = {
+  __proto__: null,
   disable: 'be disabled', disabled: 'be disabled', enable: 'be enabled', enabled: 'be enabled',
   show: 'appear', visible: 'appear', display: 'appear', hide: 'disappear', hidden: 'disappear',
   select: 'be selected', selected: 'be selected', check: 'be checked', checked: 'be checked', tick: 'be checked',

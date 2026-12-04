@@ -131,7 +131,7 @@ function compareNumber(actual, e) {
   }
 }
 
-const UNIT_PREFIX = { INR: '₹', USD: '$', EUR: '€', GBP: '£' };
+const UNIT_PREFIX = { __proto__: null, INR: '₹', USD: '$', EUR: '€', GBP: '£' };
 function fmtValue(n, unit) {
   const s = formatNumber(n);
   if (!unit) return s;
@@ -140,13 +140,13 @@ function fmtValue(n, unit) {
   return `${s} ${unit}`;
 }
 
-const NUM_OP = { eq: 'is', ne: 'is not', gt: 'is more than', gte: 'is at least', lt: 'is less than', lte: 'is at most', approx: 'is about' };
+const NUM_OP = { __proto__: null, eq: 'is', ne: 'is not', gt: 'is more than', gte: 'is at least', lt: 'is less than', lte: 'is at most', approx: 'is about' };
 function numberPhrase(e) {
   if (e.op === 'between') return `is between ${fmtValue(e.value, e.unit)} and ${fmtValue(e.value2, e.unit)}`;
   return `${NUM_OP[e.op] || 'is'} ${fmtValue(e.value, e.unit)}`;
 }
 
-const STR_OP = { equals: 'says', contains: 'contains', notContains: 'does not contain', ne: 'does not say', startsWith: 'starts with', endsWith: 'ends with' };
+const STR_OP = { __proto__: null, equals: 'says', contains: 'contains', notContains: 'does not contain', ne: 'does not say', startsWith: 'starts with', endsWith: 'ends with' };
 
 function evidenceOf(d) {
   if (!d) return undefined;
@@ -356,37 +356,43 @@ function evalTextOn(e, S, r, d) {
 
   let shown = shownText(d);
   const op = e.op;
+  // "Should not say X" is true exactly when "should say X" is not, so both are worked out the
+  // same way and the answer turned round at the end. (No allowance for mis-hearing, though:
+  // that would let "should not say Add" fail on "Added".)
+  const negative = op === 'ne' || op === 'notContains';
+  const pos = op === 'ne' ? 'equals' : op === 'notContains' ? 'contains' : op;
+  const exact = Boolean(e.quoted) || negative || Boolean(e._flipped);
   // "Current plan: Pro", "Last saved: never": asked what the current plan is, the answer is what
   // follows the label.
   const labelled = !isFormControl(d) && e.target && !e.target.deictic ? /^([^:]{2,40}):\s+(\S.*)$/.exec(shown) : null;
-  if (labelled && op === 'equals') {
+  if (labelled && pos === 'equals') {
     const said = (e.target.allTokens || e.target.tokens || []).concat(e.target.soft || []);
     const label = tokenize(labelled[1]);
     if (said.length && label.every((w) => said.some((q) => sim(q, w) >= 0.9))) shown = labelled[2];
   }
-  let { ok, fuzzy } = compareString(shown, op, e.value, e.quoted);
-  let mode = op;
+  let { ok, fuzzy } = compareString(shown, pos, e.value, exact);
+  let mode = pos;
   // "says Suspended here", "should not say Active now": if the words as said are not there, the
   // last one may only have been an adverb - but not when it makes a label ("Pay now", "Click here").
   const shorter = e.valueAlt && !e.quoted && adverbTail(String(e.value), String(e.valueAlt)) ? String(e.valueAlt) : null;
-  if (shorter) {
-    const alt = compareString(shown, op, shorter, false);
-    if (/^(?:equals|contains|startsWith|endsWith)$/.test(op) ? !ok && alt.ok : ok && !alt.ok) { ok = alt.ok; fuzzy = alt.fuzzy; }
+  if (shorter && !ok) {
+    const alt = compareString(shown, pos, shorter, exact);
+    if (alt.ok) { ok = true; fuzzy = alt.fuzzy; }
   }
   // A dropdown may be described by the value it submits rather than the label it shows.
-  if (d.tag === 'select' && d.value != null && String(d.value) !== shown && /^(?:equals|contains|startsWith|endsWith)$/.test(op) && !ok) {
-    ok = compareString(String(d.value), op, e.value, e.quoted).ok;
+  if (d.tag === 'select' && d.value != null && String(d.value) !== shown && !ok) {
+    ok = compareString(String(d.value), pos, e.value, exact).ok;
   }
   // "the first item should be masala chai": a card says more than its title.
-  if (!ok && op === 'equals' && !isInteractive(d) && !/^(?:heading)$/.test(d.role || '') && shown.length > String(e.value).length * 1.6) {
-    let c = compareString(shown, 'contains', e.value, e.quoted);
-    if (!c.ok && shorter) c = compareString(shown, 'contains', shorter, false);
+  if (!ok && pos === 'equals' && !isInteractive(d) && !/^(?:heading)$/.test(d.role || '') && shown.length > String(e.value).length * 1.6) {
+    let c = compareString(shown, 'contains', e.value, exact);
+    if (!c.ok && shorter) c = compareString(shown, 'contains', shorter, exact);
     if (c.ok) { ok = true; fuzzy = c.fuzzy; mode = 'contains'; }
   }
   const expected = `${lbl} ${STR_OP[op] || 'says'} "${truncate(e.value, 80)}"`;
 
   // "the total should equal the subtotal": the value names another element.
-  if (!ok && e.valueRef) {
+  if (!ok && e.valueRef && !negative) {
     const other = resolveTarget(e.valueRef, S, 'number');
     if (other.el && other.el.eid !== d.eid) {
       const mine = associatedNumber(d, S.scene);
@@ -409,14 +415,15 @@ function evalTextOn(e, S, r, d) {
   if (fuzzy) notes.push('matched allowing for a mis-heard word');
 
   // A label that flashes ("Added", "Copied", "Saving…") and goes back: it did say that.
-  if (!ok && (op === 'equals' || op === 'contains' || op === 'startsWith' || op === 'endsWith')) {
-    const flash = saidDuringWindow(d, S, (text) => compareString(text, op, e.value, e.quoted).ok || (mode !== op && compareString(text, 'contains', e.value, e.quoted).ok));
+  if (!ok) {
+    const flash = saidDuringWindow(d, S, (text) => compareString(text, pos, e.value, exact).ok || (mode !== pos && compareString(text, 'contains', e.value, exact).ok));
     if (flash) {
       ok = true;
       seen = `${lbl} said "${truncate(flash.text, 80)}" (${when(S, flash.t)})${shown ? `, then "${truncate(shown, 60)}"` : ''}`;
       notes.push('it had changed again by the time you finished speaking');
     }
   }
+  if (negative) { ok = !ok; mode = op; }
 
   const out = verdict(ok ? 'match' : 'mismatch', expected, seen, {
     element: evidenceOf(d),
@@ -459,6 +466,7 @@ function saidDuringWindow(d, S, test) {
 }
 
 const IS_A = {
+  __proto__: null,
   image: (d) => d.role === 'img' || /^(?:img|svg|picture|canvas|video)$/.test(d.tag || ''),
   button: (d) => d.role === 'button' || d.tag === 'button',
   link: (d) => d.role === 'link' || d.tag === 'a',
@@ -467,7 +475,7 @@ const IS_A = {
   field: (d) => isFormControl(d),
   dropdown: (d) => d.role === 'combobox' || d.role === 'listbox' || d.tag === 'select'
 };
-const IS_A_ALIAS = { picture: 'image', photo: 'image', img: 'image', icon: 'image', logo: 'image', title: 'heading', header: 'heading', input: 'field', textbox: 'field', 'text box': 'field', 'text field': 'field', select: 'dropdown', 'drop down': 'dropdown', hyperlink: 'link' };
+const IS_A_ALIAS = { __proto__: null, picture: 'image', photo: 'image', img: 'image', icon: 'image', logo: 'image', title: 'heading', header: 'heading', input: 'field', textbox: 'field', 'text box': 'field', 'text field': 'field', select: 'dropdown', 'drop down': 'dropdown', hyperlink: 'link' };
 
 /**
  * Said while pointing, when the pointed element itself does not say it:
@@ -574,6 +582,20 @@ function resolveKind(target, S) {
 }
 
 function evalText(e, S) {
+  // "Should not say X" is the opposite of "should say X", worked out in exactly the same way -
+  // including which of several elements is taken to be the one that was meant. (Not for "all the
+  // buttons" or "name and email": there, not-all is not none.)
+  if (e.valueType !== 'number' && (e.op === 'ne' || e.op === 'notContains') && !e._flipped && e.target && e.target.quant !== 'all' && !e.target.parts) {
+    const posOp = e.op === 'ne' ? 'equals' : 'contains';
+    const v = evalText({ ...e, op: posOp, _flipped: true, understood: undefined }, S);
+    if (v.expected) v.expected = v.expected.replace(` ${STR_OP[posOp]} "`, ` ${STR_OP[e.op]} "`);
+    // Turned round only when something was found and read; a missing element stays a mismatch.
+    if (v.element && (v.status === 'match' || v.status === 'mismatch')) {
+      v.status = v.status === 'match' ? 'mismatch' : 'match';
+      if (v.assertion && v.assertion.type === 'text') v.assertion = { ...v.assertion, mode: e.op };
+    }
+    return v;
+  }
   const want = e.valueType === 'number' ? 'number' : undefined;
   if (e.target && e.target.kindOf && !(e.target.tokens && e.target.tokens.length) && !e.target.deictic) {
     // "The notifications should be 3": a number is shown by a counter that goes by that name.
@@ -629,6 +651,7 @@ function evalText(e, S) {
 // ---------------------------------------------------------------------------
 
 const WANT_FOR_STATE = {
+  __proto__: null,
   disabled: 'control', enabled: 'control', checked: 'toggle', unchecked: 'toggle', focused: 'focus', blurred: 'focus',
   empty: 'field', filled: 'field', required: 'field', optional: 'field', readonly: 'field', editable: 'field',
   invalid: 'field', valid: 'field', selected: 'select', unselected: 'select', active: 'select', inactive: 'select',
@@ -845,7 +868,7 @@ function evalStateOn(e, S, d) {
   return out;
 }
 
-const AS_PRESENCE = { open: 'present', closed: 'gone', expanded: 'present', collapsed: 'gone' };
+const AS_PRESENCE = { __proto__: null, open: 'present', closed: 'gone', expanded: 'present', collapsed: 'gone' };
 
 /**
  * "the menu should be open", "the dialog should be closed". Something that says whether it is
@@ -1064,7 +1087,7 @@ function describeNew(S) {
   return `. What did appear: "${messageText(msgs[0].desc)}" (${when(S, msgs[0].appearedAt)})`;
 }
 
-const OPPOSITE_KIND = { error: 'success', success: 'error' };
+const OPPOSITE_KIND = { __proto__: null, error: 'success', success: 'error' };
 
 function evalExistsKind(e, S) {
   const t = e.target;
@@ -1327,7 +1350,7 @@ function evalExists(e, S) {
 // count
 // ---------------------------------------------------------------------------
 
-const COUNT_OP = { eq: 'exactly', ne: 'not', gt: 'more than', gte: 'at least', lt: 'fewer than', lte: 'at most' };
+const COUNT_OP = { __proto__: null, eq: 'exactly', ne: 'not', gt: 'more than', gte: 'at least', lt: 'fewer than', lte: 'at most' };
 
 /** What the same phrase counted at earlier moments of the recording, most recent first. */
 function countedEarlier(target, S) {
@@ -1681,7 +1704,7 @@ function statusPhrase(e) {
 // change over time
 // ---------------------------------------------------------------------------
 
-const CHANGE_WORDS = { increase: 'goes up', decrease: 'goes down', unchanged: 'stays the same', changed: 'changes', notIncrease: 'does not go up', notDecrease: 'does not go down' };
+const CHANGE_WORDS = { __proto__: null, increase: 'goes up', decrease: 'goes down', unchanged: 'stays the same', changed: 'changes', notIncrease: 'does not go up', notDecrease: 'does not go down' };
 
 function evalChange(e, S) {
   const { world, frame } = S;
@@ -1849,6 +1872,7 @@ function evalOutcome(e, S) {
 // ---------------------------------------------------------------------------
 
 const EVALUATORS = {
+  __proto__: null,
   text: evalText, state: evalState, exists: evalExists, count: evalCount, url: evalUrl, title: evalTitle,
   console: evalConsole, network: evalNetwork, change: evalChange, activity: evalActivity, outcome: evalOutcome
 };

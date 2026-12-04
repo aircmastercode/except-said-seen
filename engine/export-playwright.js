@@ -36,6 +36,7 @@ function numberRegex(v) {
 }
 
 const KIND_SELECTOR = {
+  __proto__: null,
   error: `[role="alert"], [aria-invalid="true"], [class*="error" i], [class*="danger" i], [class*="invalid" i]`,
   success: `[class*="success" i]`,
   toast: `[role="status"], [role="alert"], [class*="toast" i], [class*="snackbar" i], [class*="notification" i]`,
@@ -79,7 +80,7 @@ function groupLocator(members, container) {
   return scope ? `${scope}.locator(${q(sel)})` : `page.locator(${q(sel)})`;
 }
 
-const NUM_MATCHER = { gt: 'toBeGreaterThan', gte: 'toBeGreaterThanOrEqual', lt: 'toBeLessThan', lte: 'toBeLessThanOrEqual' };
+const NUM_MATCHER = { __proto__: null, gt: 'toBeGreaterThan', gte: 'toBeGreaterThanOrEqual', lt: 'toBeLessThan', lte: 'toBeLessThanOrEqual' };
 
 /**
  * A state is asserted on whatever carried it in the recording: the checked property, an ARIA
@@ -317,7 +318,7 @@ function genCheck(c, it, n, need) {
   }
 }
 
-const KEY_MOD = { ctrl: 'Control', meta: 'Meta', alt: 'Alt', shift: 'Shift' };
+const KEY_MOD = { __proto__: null, ctrl: 'Control', meta: 'Meta', alt: 'Alt', shift: 'Shift' };
 
 function stepCode(s, origin) {
   const url = (u) => {

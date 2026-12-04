@@ -4,6 +4,7 @@
 // States an element can be expected to be in.  phrase -> canonical state
 // ---------------------------------------------------------------------------
 const STATE_PHRASES = {
+  __proto__: null,
   disabled: ['disabled', 'disable', 'greyed out', 'grayed out', 'greyed', 'grayed', 'unclickable', 'not clickable',
     'non clickable', 'locked', 'blocked', 'deactivated', 'unavailable', 'frozen', 'dimmed', 'faded'],
   enabled: ['enabled', 'enable', 'clickable', 'activated', 'usable', 'available', 'unlocked', 'tappable', 'pressable'],
@@ -38,6 +39,7 @@ const STATE_PHRASES = {
 };
 
 export const STATE_OPPOSITE = {
+  __proto__: null,
   disabled: 'enabled', enabled: 'disabled',
   checked: 'unchecked', unchecked: 'checked',
   selected: 'unselected', unselected: 'selected',
@@ -70,6 +72,7 @@ export function lookupState(phrase) {
 
 /** How each state reads in a sentence. */
 export const STATE_WORDS = {
+  __proto__: null,
   disabled: 'disabled', enabled: 'enabled', checked: 'checked', unchecked: 'not checked', selected: 'selected',
   unselected: 'not selected', visible: 'visible', hidden: 'not visible', focused: 'focused', blurred: 'not focused',
   empty: 'empty', filled: 'not empty', required: 'required', optional: 'optional', readonly: 'read-only',
@@ -82,6 +85,7 @@ export const STATE_WORDS = {
 // "Kinds": things users name by what they are rather than by their label.
 // ---------------------------------------------------------------------------
 const KIND_PHRASES = {
+  __proto__: null,
   error: ['error', 'errors', 'error message', 'error messages', 'error msg', 'error toast', 'error alert', 'error banner',
     'error notification', 'error popup', 'error text', 'error state', 'validation error', 'validation errors',
     'validation message', 'validation', 'failure message', 'failure', 'warning', 'warning message', 'red message',
@@ -125,6 +129,7 @@ export function splitKind(phrase) {
 
 /** Which recorded element kinds satisfy a spoken kind. */
 export const KIND_ACCEPTS = {
+  __proto__: null,
   error: ['error'],
   success: ['success'],
   toast: ['toast', 'error', 'success'],
@@ -136,6 +141,7 @@ export const KIND_ACCEPTS = {
 };
 
 export const KIND_NOUN = {
+  __proto__: null,
   error: 'an error message', success: 'a success message', toast: 'a notification', dialog: 'a dialog',
   popup: 'a popup', spinner: 'a loading indicator', tooltip: 'a tooltip', menu: 'a menu'
 };
@@ -148,6 +154,7 @@ export const SUCCESS_TEXT = /\b(success|successful|successfully|placed|confirmed
 // Words that say what sort of element is meant ("pay button", "email field").
 // ---------------------------------------------------------------------------
 export const TYPE_NOUNS = {
+  __proto__: null,
   button: 'button', btn: 'button', cta: 'button',
   link: 'link', hyperlink: 'link', anchor: 'link',
   field: 'textbox', input: 'textbox', box: 'textbox', textbox: 'textbox', textarea: 'textbox', textfield: 'textbox',
@@ -171,6 +178,7 @@ export const TYPE_NOUNS = {
 
 /** Roles a type hint is satisfied by. */
 export const TYPE_ROLES = {
+  __proto__: null,
   button: ['button'],
   link: ['link'],
   textbox: ['textbox', 'searchbox', 'spinbutton', 'combobox'],
@@ -283,7 +291,7 @@ export const TARGET_STOPWORDS = new Set([
   'current', 'currently', 'whole', 'entire', 'any', 'some', 'all', 'each', 'every', 'new', 'same', 'one',
   'value', 'content', 'contents', 'element', 'thing', 'things', 'stuff', 'inside', 'within', 'under', 'above',
   'below', 'near', 'next', 'beside', 'top', 'bottom', 'left', 'right', 'side', 'part', 'little', 'small', 'big',
-  'main', 'which', 'what', 'where', 'displayed', 'shown', 'showing', 'visible', 'now', 'also', 'just', 'still', 'zposs'
+  'main', 'which', 'what', 'where', 'displayed', 'shown', 'showing', 'visible', 'now', 'also', 'just', 'still'
 ]);
 
 // ---------------------------------------------------------------------------
@@ -297,6 +305,7 @@ export const ACTION_VERBS = ['double click', 'right click', 'click', 'press', 't
 
 /** Base forms the parser recognises after "should". Past participles map back to these. */
 export const PARTICIPLES = {
+  __proto__: null,
   shown: 'show', been: 'be', said: 'say', gone: 'go', got: 'get', gotten: 'get', seen: 'see', had: 'have',
   taken: 'take', become: 'become', come: 'come', given: 'give', kept: 'keep', led: 'lead', sent: 'send',
   brought: 'bring', stayed: 'stay', remained: 'remain', appeared: 'appear', disappeared: 'disappear',
@@ -312,6 +321,7 @@ export const PARTICIPLES = {
 
 /** Third-person present forms -> base form, used when a sentence has no "should". */
 export const THIRD_PERSON = {
+  __proto__: null,
   shows: 'show', says: 'say', displays: 'display', reads: 'read', contains: 'contain', includes: 'include',
   equals: 'equal', appears: 'appear', opens: 'open', closes: 'close', disappears: 'disappear',
   increases: 'increase', decreases: 'decrease', stays: 'stay', remains: 'remain', goes: 'go',
@@ -340,6 +350,7 @@ export const VAGUE_WORDS = /^(function|be functional|be fine|be ok|be okay|be co
 export const HINGLISH_MARKERS = /\b(chahiye|chahie|chaiye|chaahiye|hona|honi|nahi|nahin|nhi|dikhna|dikhni|dikhne|aana|aani|aane|mujhe|humein|koi|kuch|khali|khaali|khulna|hoga|hogi|honge|rehna|rahna|badhna|ghatna|likha)\b/;
 
 export const HINGLISH_NUMBERS = {
+  __proto__: null,
   ek: 1, do: 2, teen: 3, tin: 3, char: 4, chaar: 4, paanch: 5, panch: 5, chhe: 6, chhah: 6, che: 6, saat: 7,
   aath: 8, ath: 8, nau: 9, das: 10, gyarah: 11, barah: 12, bees: 20, pachas: 50, sau: 100, hazaar: 1000, hazar: 1000,
   shunya: 0, zero: 0

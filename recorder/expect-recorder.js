@@ -117,17 +117,21 @@
   }
 
   var hudHost = null;
-  var SKIP_TAGS = { script: 1, style: 1, noscript: 1, template: 1, head: 1, meta: 1, link: 1, title: 1, base: 1, br: 1, wbr: 1, source: 1, track: 1, param: 1, colgroup: 1, col: 1 };
-  var LEAF_TAGS = { svg: 1, iframe: 1, canvas: 1, video: 1, audio: 1, object: 1, embed: 1, img: 1, input: 1, textarea: 1, select: 1, progress: 1, meter: 1, hr: 1, picture: 1, math: 1 };
+  // Tables are looked up with words that come from the page (a tag, a role, an input type). Without
+  // a prototype they cannot answer to "constructor" or "toString".
+  function dict(o) { var d = Object.create(null); for (var k in o) d[k] = o[k]; return d; }
+
+  var SKIP_TAGS = dict({ script: 1, style: 1, noscript: 1, template: 1, head: 1, meta: 1, link: 1, title: 1, base: 1, br: 1, wbr: 1, source: 1, track: 1, param: 1, colgroup: 1, col: 1 });
+  var LEAF_TAGS = dict({ svg: 1, iframe: 1, canvas: 1, video: 1, audio: 1, object: 1, embed: 1, img: 1, input: 1, textarea: 1, select: 1, progress: 1, meter: 1, hr: 1, picture: 1, math: 1 });
   var TEST_ATTRS = ['data-testid', 'data-test-id', 'data-test', 'data-cy', 'data-qa', 'data-e2e', 'data-automation-id'];
 
-  var INPUT_ROLE = { button: 'button', submit: 'button', reset: 'button', image: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton', search: 'searchbox', hidden: '' };
-  var TAG_ROLE = {
+  var INPUT_ROLE = dict({ button: 'button', submit: 'button', reset: 'button', image: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider', number: 'spinbutton', search: 'searchbox', hidden: '' });
+  var TAG_ROLE = dict({
     button: 'button', textarea: 'textbox', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading',
     nav: 'navigation', main: 'main', aside: 'complementary', form: 'form', dialog: 'dialog', ul: 'list', ol: 'list', li: 'listitem',
     table: 'table', tr: 'row', td: 'cell', th: 'columnheader', option: 'option', progress: 'progressbar', summary: 'button',
     article: 'article', header: 'banner', footer: 'contentinfo', fieldset: 'group', menu: 'list', output: 'status', meter: 'meter'
-  };
+  });
 
   function roleOf(el, tag) {
     var explicit = el.getAttribute('role');
@@ -183,7 +187,7 @@
     return '';
   }
 
-  var NAME_FROM_CONTENT = { button: 1, link: 1, heading: 1, tab: 1, option: 1, menuitem: 1, checkbox: 1, radio: 1, switch: 1, treeitem: 1, cell: 0, columnheader: 1, menuitemcheckbox: 1, menuitemradio: 1 };
+  var NAME_FROM_CONTENT = dict({ button: 1, link: 1, heading: 1, tab: 1, option: 1, menuitem: 1, checkbox: 1, radio: 1, switch: 1, treeitem: 1, cell: 0, columnheader: 1, menuitemcheckbox: 1, menuitemradio: 1 });
 
   function accName(el, tag, role, text) {
     var by = el.getAttribute('aria-labelledby');
@@ -256,8 +260,8 @@
     return kinds;
   }
 
-  var REGION_TAGS = { section: 1, article: 1, aside: 1, nav: 1, form: 1, dialog: 1, fieldset: 1, li: 1, tr: 1, details: 1, header: 1, footer: 1, table: 1 };
-  var REGION_ROLES = { region: 1, group: 1, dialog: 1, alertdialog: 1, listitem: 1, row: 1, article: 1, tabpanel: 1, form: 1, navigation: 1, radiogroup: 1 };
+  var REGION_TAGS = dict({ section: 1, article: 1, aside: 1, nav: 1, form: 1, dialog: 1, fieldset: 1, li: 1, tr: 1, details: 1, header: 1, footer: 1, table: 1 });
+  var REGION_ROLES = dict({ region: 1, group: 1, dialog: 1, alertdialog: 1, listitem: 1, row: 1, article: 1, tabpanel: 1, form: 1, navigation: 1, radiogroup: 1 });
   var REGION_WORD = /^(?:card|item|row|product|tile|panel|modal|section|group|widget|summary|drawer|line)$/;
   // A class names the thing by its last word: "product-card" is a card (a region of its own),
   // "product-info" and "product-grid" are not.
@@ -272,7 +276,7 @@
       return false;
     }
   };
-  var TAG_REGION_LABEL = { nav: 'navigation', header: 'header', footer: 'footer', aside: 'sidebar' };
+  var TAG_REGION_LABEL = dict({ nav: 'navigation', header: 'header', footer: 'footer', aside: 'sidebar' });
 
   /** The words a person would use for the area this element is: a card's title, a form's legend. */
   function regionLabel(el, tag, role, cls) {
@@ -416,7 +420,7 @@
   var lastDescs = new Map();   // eid -> desc, from the most recent scan
 
   function scan() {
-    scanState = { out: [], testids: {}, ids: {}, roleNames: {}, labels: {}, truncated: false, sx: window.scrollX || 0, sy: window.scrollY || 0 };
+    scanState = { out: [], testids: Object.create(null), ids: Object.create(null), roleNames: Object.create(null), labels: Object.create(null), truncated: false, sx: window.scrollX || 0, sy: window.scrollY || 0 };
     var root = document.body || document.documentElement;
     if (root) walk(root, null, '', '', 'body', true);
     var st = scanState;
@@ -438,7 +442,7 @@
     return st.out;
   }
 
-  var LOC_ROLES = { button: 1, link: 1, checkbox: 1, radio: 1, textbox: 1, combobox: 1, heading: 1, tab: 1, menuitem: 1, switch: 1, searchbox: 1 };
+  var LOC_ROLES = dict({ button: 1, link: 1, checkbox: 1, radio: 1, textbox: 1, combobox: 1, heading: 1, tab: 1, menuitem: 1, switch: 1, searchbox: 1 });
 
   /**
    * Depth-first walk. Returns the visible text of the subtree.
@@ -496,7 +500,7 @@
       if (!shown && cs.display === 'none') {
         // Nothing inside a display:none subtree can be seen; do not descend.
       } else {
-        var tagCount = {};
+        var tagCount = Object.create(null);
         var kids = [];
         var collect = function (parent) {
           for (var n = parent.firstChild; n; n = n.nextSibling) {
@@ -505,7 +509,7 @@
         };
         if (el.shadowRoot) collect(el.shadowRoot);
         collect(el);
-        var nth = {};
+        var nth = Object.create(null);
         var baseSel = null;   // computed lazily: most elements never need it for children
         // What a closed <details> holds is laid out but not shown; only its summary is.
         var folded = (tag === 'details' && !el.open) || cs.contentVisibility === 'hidden';

@@ -313,6 +313,14 @@ export function resolve(target, scene, { want } = {}) {
   // "items left count" on a page where nothing is called a count: the figure shown for "items left".
   if ((!scored.length || scored[0].score < ACCEPT) && hasMeasureWord(target)) rank('measure');
 
+  // "The role dropdown" is a dropdown. When something of the kind that was named answers to
+  // the words, nothing of another kind does (a column header that also says "Role").
+  const typeRoles = TYPE_ROLES[target.typeHint];
+  if (typeRoles && scored.length) {
+    const typed = scored.filter((s) => s.score >= ACCEPT && (typeRoles.includes(s.d.role) || (target.typeHint === 'textbox' && isFormControl(s.d))));
+    if (typed.length) scored = typed;
+  }
+
   // "The heading" with nothing else said is the page's main heading, not every heading on it.
   const typeOnly = !(target.allTokens || target.tokens || []).some((t) => t !== target.typeWord && stem(t) !== target.typeWord);
   if (typeOnly && target.typeHint === 'heading' && !target.ordinal && scored.length > 1) {
@@ -427,6 +435,7 @@ export function alternatives(target, scene, chosen, { want, margin = 0.15, limit
 const MESSAGE_KINDS = ['toast', 'dialog', 'tooltip', 'error', 'success'];
 const CONTAINER_KINDS = /^(?:dialog|popup|toast|menu|tooltip|spinner)$/;
 const ROLE_FOR_KIND = {
+  __proto__: null,
   dialog: /^(?:dialog|alertdialog)$/, popup: /^(?:dialog|alertdialog|tooltip|menu)$/, toast: /^(?:status|alert)$/,
   tooltip: /^tooltip$/, menu: /^(?:menu|listbox)$/, spinner: /^progressbar$/, error: /^alert$/, success: /^status$/
 };

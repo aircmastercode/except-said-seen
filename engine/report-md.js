@@ -2,8 +2,8 @@
 
 import { relTime, truncate } from './text.js';
 
-const MARK = { match: '✓', mismatch: '✗', unverified: '?', pending: '…', note: '·' };
-const WORD = { match: 'matched', mismatch: 'MISMATCH', unverified: 'not verified', pending: 'pending', note: 'note' };
+const MARK = { __proto__: null, match: '✓', mismatch: '✗', unverified: '?', pending: '…', note: '·' };
+const WORD = { __proto__: null, match: 'matched', mismatch: 'MISMATCH', unverified: 'not verified', pending: 'pending', note: 'note' };
 
 const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\s*\n\s*/g, ' ');
 const code = (s) => '`' + String(s ?? '').replace(/`/g, "'") + '`';

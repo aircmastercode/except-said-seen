@@ -45,6 +45,7 @@ export function tokenize(s) {
 }
 
 const IRREGULAR = {
+  __proto__: null,
   children: 'child', people: 'person', men: 'man', women: 'woman', feet: 'foot',
   indices: 'index', criteria: 'criterion', data: 'data', media: 'media', status: 'status',
   address: 'address', success: 'success', progress: 'progress', access: 'access',
@@ -184,14 +185,16 @@ function computeSimilarity(a, b) {
 // ---------------------------------------------------------------------------
 
 const UNITS = {
+  __proto__: null,
   zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
   ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16,
   seventeen: 17, eighteen: 18, nineteen: 19
 };
 const TENS = {
+  __proto__: null,
   twenty: 20, thirty: 30, forty: 40, fourty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90
 };
-const SCALES = { hundred: 100, thousand: 1e3, lakh: 1e5, lac: 1e5, lakhs: 1e5, million: 1e6, crore: 1e7, crores: 1e7, billion: 1e9 };
+const SCALES = { __proto__: null, hundred: 100, thousand: 1e3, lakh: 1e5, lac: 1e5, lakhs: 1e5, million: 1e6, crore: 1e7, crores: 1e7, billion: 1e9 };
 
 const isNumberWord = (w) => w in UNITS || w in TENS || w in SCALES;
 
