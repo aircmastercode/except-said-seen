@@ -9,7 +9,7 @@
 // choice was ambiguous, so the UI can ask and the report can say how the phrase was read.
 
 import { tokenize, stem, wordSimilarity, extractNumbers, soleNumber, squash } from './text.js';
-import { areSynonyms, TYPE_ROLES, TYPE_NOUNS, KIND_ACCEPTS, ERROR_TEXT, SUCCESS_TEXT, TARGET_STOPWORDS } from './lexicon.js';
+import { areSynonyms, sameWord, COMPOUND_PARTS, TYPE_ROLES, TYPE_NOUNS, KIND_ACCEPTS, ERROR_TEXT, SUCCESS_TEXT, TARGET_STOPWORDS } from './lexicon.js';
 import { isFormControl, isInteractive, isCheckable, isGeneratedId, shownText } from './describe.js';
 
 const ACCEPT = 0.5;       // minimum score to accept a match
@@ -36,22 +36,31 @@ function indexOf(d, aliasOf) {
   const weak = new Set();
   const ctx = new Set();
   const alias = new Set();
+  // A field of a response is known by its key ("total"); the path to it ("order.total") says
+  // where it is, which is context. Everything else on the wire has a name of its own.
+  const field = Boolean(d.wire) && d.key !== undefined && /^(?:field|object|list|item)$/.test(d.tag || '');
   addTokens(strong, d.testid);
   if (!isGeneratedId(d.id)) addTokens(strong, d.id);
-  addTokens(strong, d.name);
+  if (field) addTokens(strong, d.key); else addTokens(strong, d.name);
   addTokens(strong, d.label);
   addTokens(strong, d.nameAttr);
   addTokens(strong, d.placeholder);
   addTokens(strong, d.col);
+  // Other names it goes by, given on purpose: a list of results is also "results" and "entries".
+  addTokens(alias, d.aka);
   const t = squash(d.text || '');
-  if (t && t.length <= 80) addTokens(text, t);
+  const summary = Boolean(d.wire) && /^(?:object|list|item|response|call|reply|event)$/.test(d.tag || '') && d.jt !== 'string' && d.jt !== 'number' && d.jt !== 'boolean' && d.jt !== 'text';
+  if (t && t.length <= 80 && !summary) addTokens(text, t);
+  // A list item answers to what it is called: the user "Asha Rao".
+  if (d.ilabel) addTokens(text, d.ilabel);
   addTokens(weak, d.cls);
   if (d.href) addTokens(weak, String(d.href).split(/[?#]/)[0].split('/').filter(Boolean).pop());
   addTokens(ctx, d.ctx);
   if (aliasOf) for (const a of aliasOf(d) || []) addTokens(alias, a);
   const ident = new Set();
-  for (const s of [strong, text]) for (const tok of s) if (!TARGET_STOPWORDS.has(tok)) ident.add(tok);
-  x = { strong, text, weak, ctx, alias, ident };
+  // What a field holds is not part of what it is called.
+  for (const s of d.wire ? [strong] : [strong, text]) for (const tok of s) if (!TARGET_STOPWORDS.has(tok)) ident.add(tok);
+  x = { strong, text, weak, ctx, alias, ident, wire: Boolean(d.wire) };
   INDEX.set(d, x);
   return x;
 }
@@ -80,16 +89,25 @@ function coverage(Q, x, parentIdx, heard) {
   const matched = new Set();
   for (const q of Q) {
     let best = { score: 0, tok: null };
-    for (const [set, w] of [[x.strong, 1], [x.text, 0.88], [x.alias, 0.8], [x.weak, 0.6]]) {
+    for (const [set, w] of [[x.strong, 1], [x.text, 0.88], [x.alias, x.wire ? 0.9 : 0.8], [x.weak, 0.6]]) {
       const b = bestIn(q, set, w);
       if (b.score > best.score) best = b;
       if (best.score >= 1) break;
     }
+    // A field of a response is named by its key. A word that merely means something similar
+    // ("discount" for "coupon") is a guess about another field, not a name for this one.
+    if (x.wire && best.tok && best.tok !== q && stem(best.tok) !== stem(q) && !sameWord(q, best.tok) && !sameWord(stem(q), stem(best.tok)) &&
+        (areSynonyms(q, best.tok) || areSynonyms(stem(q), stem(best.tok)))) best = { score: Math.min(best.score, 0.45), tok: null };
     if (best.score >= 0.55 && best.tok) {
       matched.add(best.tok);
       if (heard && best.tok !== q && stem(best.tok) !== stem(q) && !areSynonyms(q, best.tok) && !areSynonyms(stem(q), stem(best.tok))) {
         heard.set(q, best.tok);
       }
+    }
+    // "User name", heard as one word, may be two in a response: the name, inside the user.
+    if (x.wire && best.score < 0.55 && COMPOUND_PARTS[q]) {
+      const parts = coverage(COMPOUND_PARTS[q], x, parentIdx);
+      if (parts.cov > best.score) { best = { score: parts.cov, tok: null }; for (const t of parts.matched) matched.add(t); }
     }
     if (best.score < 0.5) {
       let c = bestIn(q, x.ctx, 1).score;
@@ -208,7 +226,10 @@ export function scoreElement(target, d, scene, want, lenient = false) {
   const x = indexOf(d, scene.aliasOf);
   const parentIdx = scene.parentsOf(d).map((p) => indexOf(p, scene.aliasOf));
   const dropMeasure = lenient === 'measure';
-  const notType = (t) => t !== target.typeWord && stem(t) !== target.typeWord && !(dropMeasure && MEASURE_WORDS.has(t));
+  // "The pay button" names a button called Pay. On the wire the same kind of word may be the
+  // key itself: "pages", "items", "link".
+  const typeIsName = Boolean(d.wire) && Boolean(target.typeWord) && tokenize(d.key !== undefined ? d.key : d.name).some((w) => w === target.typeWord || stem(w) === target.typeWord);
+  const notType = (t) => (typeIsName || (t !== target.typeWord && stem(t) !== target.typeWord)) && !(dropMeasure && MEASURE_WORDS.has(t));
   const head = (target.tokens || []).filter(notType);
   const all = (target.allTokens || target.tokens || []).filter(notType);
   const heard = new Map();
@@ -237,10 +258,18 @@ export function scoreElement(target, d, scene, want, lenient = false) {
   if (base <= 0) return { score: 0, base: 0, heard };
 
   let score = base + typeBonus(target, d) + wantBonus(want, d);
+  if (d.wire && (d.wire.part === 'reply' || d.wire.part === 'head')) {
+    // What the other side answered, and headers, come second to what was sent and to the body,
+    // unless they were asked for.
+    const asked = (target.allTokens || target.tokens || []).some((t) => (d.wire.part === 'reply' ? /^(?:repl(?:y|ied)|respon[sd]e[ds]?|answer(?:ed)?|returned|back)$/ : /^headers?$/).test(t)) || (d.wire.part === 'head' && /^headers?$/.test(target.typeWord || ''));
+    if (!asked) score -= 0.1;
+  }
   if (target.soft && target.soft.length) {
     const mine = [x.strong, x.text, x.weak];
     score += 0.08 * target.soft.filter((q) => mine.some((set) => bestIn(q, set, 1).score >= 0.9)).length / target.soft.length;
   }
+  // "The status" of a response is the one nearest the top, not the payment's status inside it.
+  if (d.wire && d.key !== undefined) score -= Math.min(0.2, 0.07 * Math.max(0, parentIdx.length - 1));
   if (!d.vis) score -= 0.2;
   if (scene.recent.has(d.eid)) score += 0.04;
   if (scene.pointer && related(scene, scene.pointer, d)) score += 0.06;
@@ -334,6 +363,19 @@ export function resolve(target, scene, { want } = {}) {
     return { ...empty, near };
   }
 
+  // "The second user's role", "the price of the first item": the ordinal picks the owner, and
+  // the thing asked about is inside it.
+  if (target.ordinal && target.ordinalIn === 'scope' && target.scope && target.headTokens && target.headTokens.length) {
+    const owner = resolve({ phrase: target.scope, tokens: target.scopeTokens, allTokens: target.scopeTokens, ordinal: target.ordinal }, scene, {});
+    if (owner.el) {
+      const inside = scene.elements.filter((d) => scene.isAncestor(owner.el, d));
+      const part = resolve({ phrase: target.head || target.phrase, tokens: target.headTokens, allTokens: target.headTokens, typeHint: target.typeHint, typeWord: target.typeWord }, { ...scene, elements: inside }, { want });
+      if (part.el) return { ...part, via: 'ordinal', group: owner.group };
+      return owner;
+    }
+    if (owner.via === 'ordinal-out-of-range') return owner;
+  }
+
   // Ordinals pick among the group of similar matches, in reading order.
   if (target.ordinal) {
     // "The first user", "the last task": the nth of the things that are counted under that name
@@ -371,6 +413,8 @@ export function resolve(target, scene, { want } = {}) {
   for (const s of scored.slice(1)) {
     if (s.score < top.score - TIE) break;
     if (related(scene, s.d, top.d)) {
+      // On the wire a list and its items are both named; the better match is the one that was meant.
+      if (top.d.wire && s.d.wire) continue;
       const inner = scene.isAncestor(top.d, s.d) ? s : top;
       const outer = inner === s ? top : s;
       const preferInner = want === 'number' ? soleNumber(shownText(inner.d)) !== null : want === 'control' || want === 'toggle' || want === 'field' ? isInteractive(inner.d) : true;
@@ -400,8 +444,15 @@ export function resolve(target, scene, { want } = {}) {
     near: [],
     heard: heardAll,
     via,
-    group: target.quant === 'all' ? scored.filter((s) => s.score >= Math.max(ACCEPT, top.score - 0.12)).map((s) => s.d).sort(byPosition) : undefined
+    group: target.quant === 'all' ? everyOne(target, scene, scored, top) : undefined
   };
+}
+
+/** "Every user", "all the rows": the things counted under that name, or failing that everything that answers to it. */
+function everyOne(target, scene, scored, top) {
+  const counted = resolveGroup({ ...target, quant: undefined, ordinal: undefined }, scene);
+  if (counted.members.length > 1 && (counted.via === 'elements' || counted.via === 'children')) return [...counted.members].sort(byPosition);
+  return scored.filter((s) => s.score >= Math.max(ACCEPT, top.score - 0.12)).map((s) => s.d).sort(byPosition);
 }
 
 /**
@@ -466,6 +517,8 @@ export function kindStrength(d, kind, { recent = false } = {}) {
   const kinds = d.kinds || [];
   const message = kind === 'error' || kind === 'success' || kind === 'toast';
   if (message && !couldBeMessage(d)) return 0;
+  // On the wire "a message" is one that was sent, not what the other side answered.
+  if (d.wire && (kind === 'toast' || kind === 'popup') && !kinds.includes('toast')) return 0;
   if (kinds.some((k) => accepts.includes(k))) {
     if ((kind === 'error' && kinds.includes('success')) || (kind === 'success' && kinds.includes('error'))) return 0;
     return 1;
@@ -492,13 +545,24 @@ export function kindStrength(d, kind, { recent = false } = {}) {
  * Elements of a kind among `entries` (from World.window), best first.
  * Each entry: { desc, appearedAt, visibleAtEnd, startVis }.
  */
-export function findKind(target, entries, scene, textTest) {
+export function findKind(target, entries, scene, textTest, { undelivered = false } = {}) {
   const out = [];
   const rest = target.kindRest ? tokenize(target.kindRest).filter((t) => !TARGET_STOPWORDS.has(t)) : [];
   const scope = target.scopeTokens || [];
-  const words = [...rest, ...scope];
+  const dest = target.dest || [];
+  // Where it was said to go counts as plain words for anything that has no destination of its own.
+  const destWords = target.destRest ? tokenize(target.destRest).filter((t) => !TARGET_STOPWORDS.has(t)) : [];
   for (const e of entries) {
     const d = e.desc;
+    // A message the other side refused reached nobody; it is not "a message" unless asked for.
+    if (d.failed && !undelivered) continue;
+    let words = [...rest, ...scope];
+    if (dest.length && d.wire && d.tag === 'message') {
+      // A message that was sent somewhere: it went where it was said to go, or it is not the one.
+      const to = tokenize(String(d.to || ''));
+      if (!dest.every((q) => to.some((w) => w === q || sim(q, w) >= 0.9))) continue;
+      words = rest.filter((w) => !dest.includes(w));
+    } else if (destWords.length) words = [...words, ...destWords.filter((w) => !words.includes(w))];
     // Its words are new: it appeared, or what it says changed. A group of controls whose
     // attributes changed (a pressed filter button) is not new words.
     const fresh = e.appearedAt !== null || Boolean(e.textChanged);
@@ -553,6 +617,7 @@ export function findKind(target, entries, scene, textTest) {
 /** If `d` is a label without a number, find the number it labels. */
 export function associatedNumber(d, scene) {
   const own = soleNumber(shownText(d));
+  if (d.wire) return { el: d, value: d.jt === 'object' || d.jt === 'array' ? null : own };
   if (own !== null) return { el: d, value: own };
   const nums = extractNumbers(shownText(d));
   if (nums.length) return { el: d, value: null, many: nums.map((n) => n.value) };
@@ -622,6 +687,13 @@ const familyOf = (d) => String(d.testid || '').split(/[-_.:\s]|(?<=\D)(?=\d)/)[0
 /** Are these two the same kind of thing: two rows, two cards, two tasks (one of them done)? */
 function sameKind(a, b) {
   if (a.d.tag !== b.d.tag || (a.d.role || '') !== (b.d.role || '') || a.family !== b.family) return false;
+  // On the wire a field is known by its key: every "price" is a price, a "price" is not a "name".
+  if (a.d.wire || b.d.wire) {
+    if (a.d.wire && b.d.wire && a.d.tag === 'message' && b.d.tag === 'message') return true;
+    if (!a.d.wire || !b.d.wire || (a.d.key || '') !== (b.d.key || '')) return false;
+    if (a.d.wire.part !== b.d.wire.part) return false;
+    return a.d.key !== undefined || a.d.p === b.d.p;
+  }
   // The rows of one table and the items of one list are alike whatever state each is in.
   if (a.semantic && a.d.p != null && a.d.p === b.d.p) return true;
   if (!a.cls.length && !b.cls.length) return !a.semantic || a.d.p === b.d.p;
@@ -650,7 +722,7 @@ function groupBySignature(list) {
 export function resolveGroup(target, scene) {
   const visible = scene.elements.filter((d) => d.vis);
   const headTarget = { ...target, tokens: target.headTokens || target.tokens, allTokens: target.headTokens || target.tokens, scopeTokens: undefined, ordinal: undefined };
-  const scopeTarget = target.scope ? { phrase: target.scope, tokens: target.scopeTokens, allTokens: target.scopeTokens } : null;
+  const scopeTarget = target.scope ? { phrase: target.scope, tokens: target.scopeTokens, allTokens: target.scopeTokens, ordinal: target.scopeOrdinal } : null;
 
   let container = null;
   let scopeLabel = '';
@@ -677,6 +749,15 @@ export function resolveGroup(target, scene) {
       }).filter(Boolean);
       container = places[0] ? places[0].d : r.el;
       scopeLabel = (places[0] && places[0].label) || '';
+    }
+  }
+  // "The entries array should have 2 items", "the table should have 5 rows": a word that only
+  // says "one of them" counts what the named list itself holds.
+  const headWords = headTarget.tokens || [];
+  if (container && isCollectionLike(container) && headWords.length === 1 && /^(?:items?|entries|entry|elements?|records?|rows?|results?|objects?|members?)$/.test(headWords[0])) {
+    const own = itemsOf(container, scene);
+    if (own.length || typeof container.count === 'number') {
+      return { count: typeof container.count === 'number' && container.count > own.length ? container.count : own.length, members: own, via: 'children', container, scopeLabel: scopeLabel || undefined };
     }
   }
   const found = countIn(target, scene, visible, headTarget, scopeTarget, container);
@@ -724,6 +805,8 @@ function countIn(target, scene, visible, headTarget, scopeTarget, container) {
   const inScope = (d) => {
     if (!scopeTarget) return true;
     if (container && (scene.isAncestor(container, d))) return true;
+    // "The first order" is one particular order: nothing outside it counts.
+    if (scopeTarget.ordinal) return false;
     const x = indexOf(d, scene.aliasOf);
     const parents = scene.parentsOf(d).map((p) => indexOf(p, scene.aliasOf));
     return ctxCoverage(scopeTarget.tokens, x, parents) >= 0.6;
@@ -756,7 +839,7 @@ function countIn(target, scene, visible, headTarget, scopeTarget, container) {
       if (says && countFromText(target, [m.d])) continue;
       if (says && !/\b(?:empty|no (?:items|results|data|records|entries|matches)|nothing|0 (?:items|results))\b/i.test(says) && says.length < 200) continue;
     }
-    sets.push({ members: items, via: 'children', holder: m.d, rank: m.score + 0.05 });
+    sets.push({ members: items, via: 'children', holder: m.d, rank: m.score + 0.05, total: typeof m.d.count === 'number' && m.d.count > items.length ? m.d.count : undefined });
   }
   if (sets.length) {
     // The outermost things win: the cards, not the titles inside them.
@@ -770,7 +853,7 @@ function countIn(target, scene, visible, headTarget, scopeTarget, container) {
     // Two equally good ways of counting that disagree: say so rather than pick one.
     const rival = sets.find((o) => o !== best && best.rank - o.rank < 0.05 && o.members.length !== best.members.length && key(o) !== key(best));
     return {
-      count: best.members.length, members: best.members, via: best.via, container: best.holder || container || undefined,
+      count: best.total ?? best.members.length, members: best.members, via: best.via, container: best.holder || container || undefined,
       rival: rival ? { count: rival.members.length, members: rival.members } : undefined
     };
   }

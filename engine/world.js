@@ -8,6 +8,10 @@
 
 const byTime = (a, b) => a.t - b.t || (a.seq ?? 0) - (b.seq ?? 0);
 
+// Elements that come from the wire (a service's responses, the calls it makes) live beside the
+// page, not in it: a page load does not remove them. Their ids start with "~".
+const onWire = (eid) => typeof eid === 'string' && eid.charCodeAt(0) === 126;
+
 /** What an element shows: a field's value, anything else's text. */
 const wordsOf = (d) => (d ? String(d.value !== undefined && d.value !== null ? d.value : d.text || '') : '');
 
@@ -35,6 +39,7 @@ export class World {
     this.dialogs = [];
     this.navs = [];
     this.snaps = [];
+    this.surfaces = new Set();   // 'screen' (a page was recorded), 'wire' (a service was)
     this.hist = new Map(); // eid -> [{ t, d }]  (d === null means removed)
     this._stateCache = new Map();
 
@@ -51,10 +56,20 @@ export class World {
     for (const e of sorted) {
       switch (e.k) {
         case 'page': {
+          if (e.surface === 'wire') {
+            // Not a document: the service a recording is of.
+            this.surfaces.add('wire');
+            this.service = { url: e.url, name: e.title || '' };
+            break;
+          }
+          this.surfaces.add('screen');
           // A new document: nothing from the previous one survives.
-          for (const eid of alive) put(eid, e.t, null);
-          alive.clear();
-          lastJson.clear();
+          for (const eid of [...alive]) {
+            if (onWire(eid)) continue;
+            put(eid, e.t, null);
+            alive.delete(eid);
+            lastJson.delete(eid);
+          }
           this.pages.push(e);
           this.navs.push({ t: e.t, url: e.url, how: e.nav || 'load', title: e.title, load: true });
           break;
@@ -70,6 +85,7 @@ export class World {
           break;
         case 'net':
           this.net.push(e);
+          if (e.dir) this.surfaces.add('wire');
           break;
         case 'console':
           this.logs.push(e);
@@ -85,7 +101,7 @@ export class World {
           if (e.full) {
             const present = new Set(els.map((d) => d.eid));
             for (const eid of [...alive]) {
-              if (!present.has(eid)) { put(eid, e.t, null); alive.delete(eid); lastJson.delete(eid); }
+              if (!present.has(eid) && !onWire(eid)) { put(eid, e.t, null); alive.delete(eid); lastJson.delete(eid); }
             }
           }
           for (const d of els) {
@@ -101,7 +117,8 @@ export class World {
             alive.delete(eid);
             lastJson.delete(eid);
           }
-          this.snaps.push({ t: e.t, url: e.url, title: e.title, why: e.why, focus: e.focus, hover: e.hover, page: e.page });
+          // Snapshots of the wire say nothing about which page is open.
+          if (e.surface !== 'wire') this.snaps.push({ t: e.t, url: e.url, title: e.title, why: e.why, focus: e.focus, hover: e.hover, page: e.page });
           break;
         }
         default:
@@ -280,12 +297,23 @@ export class World {
   }
 
   get startUrl() {
-    return this.pages.length ? this.pages[0].url : (this.navs[0]?.url || '');
+    return this.pages.length ? this.pages[0].url : (this.navs[0]?.url || (this.service ? this.service.url : ''));
+  }
+
+  /** Is this a recording of a service only, with no page? */
+  get wireOnly() {
+    return this.surfaces.has('wire') && !this.surfaces.has('screen');
+  }
+
+  /** Requests the tester sent to the service (inbound), oldest first. */
+  get exchanges() {
+    return this.net.filter((n) => n.dir === 'in');
   }
 }
 
+/** A request that did not do what it was asked: no answer, an error status, or a body that says so. */
 export function failedRequest(n) {
-  return Boolean(n.error) || n.status === 0 || n.status >= 400;
+  return Boolean(n.error) || n.status === 0 || n.status >= 400 || Boolean(n.soft);
 }
 
 /** "/api/orders?x=1" from an absolute or relative URL. */

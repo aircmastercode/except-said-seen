@@ -85,11 +85,20 @@ function cleanSubject(sIn) {
 }
 
 /** "pay button disabled" -> ["pay button", "disabled"]; "cart count 2" -> ["cart count", "2"] */
-function splitComplement(text) {
+function splitComplement(text, names) {
   const words = text.split(' ');
   // number with optional unit at the end
-  const num = /^(.*?) ?(-?\d+(?:\.\d+)?(?: (?:rupees|percent|dollars|items?|times?))?)$/.exec(text);
+  const num = /^(.*?) (-?\d+(?:\.\d+)?(?: (?:rupees|percent|dollars|items?|times?))?)$/.exec(text);
   if (num && num[1].trim()) return [num[1].trim(), num[2]];
+  // "first user's name Bilal Khan": after a possessive comes one word for the thing, then what it should be.
+  const owned = /^(.+ \uE000 \S+) (.+)$/.exec(text);
+  if (owned) return [owned[1], owned[2]];
+  // "name Asha Rao": words written with a capital are the value.
+  if (names && names.size && words.length >= 2) {
+    let k = words.length;
+    while (k > 0 && names.has(words[k - 1])) k -= 1;
+    if (k > 0 && k < words.length) return [words.slice(0, k).join(' '), words.slice(k).join(' ')];
+  }
   for (let k = Math.min(3, words.length - 1); k >= 1; k--) {
     const suffix = words.slice(-k).join(' ');
     const prefix = words.slice(0, -k).join(' ');
@@ -123,6 +132,14 @@ function convertClause(clauseIn, names) {
   let body = c.slice(0, idx).trim().replace(TRAILING_AUX, '').trim();
   let m;
 
+  // "fail hona chahiye", "success hona chahiye", "pass nahi hona chahiye"
+  m = /^(?:yeh |ye |request |call |api )?(nahi )?(fail|pass|success|successful|succeed) (nahi )?hona$/.exec(body);
+  if (m) {
+    const neg = Boolean(m[1]) !== Boolean(m[3]);
+    const fails = m[2] === 'fail';
+    return `it should ${neg ? 'not ' : ''}${fails ? 'fail' : 'succeed'}`;
+  }
+
   // "kuch nahi hona chahiye"
   if (/^kuch (?:bhi )?nahi (?:hona|badalna|change hona|aana)$/.test(body)) return 'nothing should happen';
 
@@ -137,7 +154,7 @@ function convertClause(clauseIn, names) {
   // "api 200 return karna chahiye"
   m = /^(.*?) (nahi )?(return|respond|call|fire|trigger) karna$/.exec(body);
   if (m) {
-    const [subj, comp] = splitComplement(cleanSubject(m[1]));
+    const [subj, comp] = splitComplement(cleanSubject(m[1]), names);
     if (m[3] === 'return' || m[3] === 'respond') return `${subj} should ${m[2] ? 'not ' : ''}return ${comp}`.trim();
     return `${cleanSubject(m[1])} should ${m[2] ? 'not ' : ''}be called`;
   }
@@ -216,13 +233,13 @@ function convertClause(clauseIn, names) {
       const outer = cleanSubject(where[1]);
       const koi = /^koi (?:bhi )?(.+)$/.exec(thing);
       if (koi) { thing = koi[1]; return `there should be no ${cleanSubject(thing)} in ${outer}`; }
-      const [s2, comp] = splitComplement(thing);
+      const [s2, comp] = splitComplement(thing, names);
       if (comp && !/^\d/.test(thing)) return `${cleanSubject(s2)} in ${outer} should ${neg ? 'not ' : ''}be ${comp}`;
       return `there should ${neg ? 'not ' : ''}be ${cleanSubject(thing)} in ${outer}`;
     }
     const koi = /^koi (?:bhi )?(.+)$/.exec(inner);
     if (koi) return `there should be no ${cleanSubject(koi[1])}`;
-    const [subj, comp] = splitComplement(cleanSubject(inner));
+    const [subj, comp] = splitComplement(cleanSubject(inner), names);
     if (comp) return `${subj} should ${neg ? 'not ' : ''}be ${comp}`;
     if (/^\d+ /.test(subj)) return `there should ${neg ? 'not ' : ''}be ${subj}`;
     return `there should ${neg ? 'not ' : ''}be ${subj}`;

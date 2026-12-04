@@ -14,6 +14,7 @@ import { guard, sendJSON, sendText, serveStatic } from './http.js';
 import { handleExpect } from './expect-api.js';
 import { handleApi } from './api.js';
 import { createProxyHandlers, isProxyHost } from './proxy.js';
+import { createWire } from './wire.js';
 import { injectRecorder } from './inject.js';
 import { scanLocal } from './xray/index.js';
 import { rewriteExpectation } from './integrations/llm.js';
@@ -90,10 +91,12 @@ export function createExpect(config, { log = () => {} } = {}) {
   }
 
   const shop = createShop({ basePath: '/shop', build: config.shopBuild });
-  const ctx = { hub, config, state, settings };
+  // The wire: requests to a service under test, the calls it makes to others, its logs.
+  const wire = createWire({ hub, config, log });
+  const ctx = { hub, config, state, settings, wire };
 
   // The same proxy answers on app.localhost:<studio port>, so one published port is enough.
-  const vhost = createProxyHandlers({ hub, settings, config, getTarget: () => state.target });
+  const vhost = createProxyHandlers({ hub, settings, config, wire, getTarget: () => state.target });
 
   /**
    * On the app's origin the studio is also served, under /__expect__/. The studio page and the
@@ -119,6 +122,7 @@ export function createExpect(config, { log = () => {} } = {}) {
     const url = new URL(req.url, 'http://expect.local');
     const p = url.pathname;
     if (p === '/healthz') { sendText(res, 200, 'ok'); return; }
+    if (await wire.handle(req, res, { getTarget: () => state.target })) return;
     if (await handleExpect(req, res, ctx)) return;
     if (await handleApi(req, res, ctx)) return;
 
@@ -152,7 +156,7 @@ export function createExpect(config, { log = () => {} } = {}) {
   let shopServer = null;
 
   return {
-    hub, state, settings, config, main, proxy,
+    hub, state, settings, config, main, proxy, wire,
     async start() {
       config.port = await listen(main, config.port, config.host);
       if (proxy) config.proxyPort = await listen(proxy, config.proxyPort, config.host);

@@ -15,6 +15,13 @@ import {
 } from './lexicon.js';
 import { hinglishToEnglish } from './hinglish.js';
 
+// What this utterance is about, set for the length of one parseUtterance() call:
+//   wire      a service is part of the recording (its requests, the calls it makes)
+//   wireOnly  there is no page at all
+//   peers     names of services it talks to ("slack", "stripe"), so "it should call Slack" is a request
+let HEARD = { wire: false, wireOnly: false, peers: new Set() };
+const mentionsPeer = (text) => tokenize(text).some((w) => HEARD.peers.has(w));
+
 // ---------------------------------------------------------------------------
 // Pre-processing
 // ---------------------------------------------------------------------------
@@ -267,12 +274,16 @@ function canonicalize(input) {
   const thirdRx = new RegExp(`(?<=\\S) (${Object.keys(THIRD_PERSON).join('|')})\\b`, 'g');
   for (let third = thirdRx.exec(s); third; third = thirdRx.exec(s)) {
     const after = s.slice(third.index + third[0].length).trim();
+    // "In the logs", "no updates", "the changes": right after a determiner or a preposition it is a noun.
+    if (/(?:^|\s)(?:the|a|an|my|our|your|this|that|these|those|no|some|any|all|in|on|of|to|from|with|for|by|at|and|or)$/.test(s.slice(0, third.index))) continue;
     // A copula later in the same clause is the verb, unless this verb introduces what is said
     // ("the page says your cart is empty", "the indicator says page 2 of 3").
     if (!/^(?:shows|says|displays|reads|contains|includes|mentions|states|tells|prints|lists)$/.test(third[1])) {
       // Followed by the kind of thing it names ("changes button", "updates tab"), or by nothing
       // but a state or a number ("save changes greyed out"): part of a name.
-      if (TYPE_NOUNS[after.split(' ')[0] || ''] || lookupState(stripTrailing(after)) || /^\d+$/.test(stripTrailing(after))) continue;
+      const doer = s.slice(0, third.index).trim().replace(/^(?:the|a|an) /, '');
+      const takesValue = /^(?:it|this|that|they|i|we|you)$/.test(doer) || ACTOR.test(doer) || PAGEISH.test(doer) || /^(?:returns|equals|gives|gets|takes|responds|sends|throws|becomes)$/.test(third[1]);
+      if (!takesValue && (TYPE_NOUNS[after.split(' ')[0] || ''] || lookupState(stripTrailing(after)) || /^\d+$/.test(stripTrailing(after)))) continue;
       const cop = /^(.*?) (?:is|are|was|were) /.exec(` ${after} `);
       if (cop && !/\b(?:when|if|after|once|because|that|which|while|until|as|and|but|so)\b/.test(cop[1])) continue;
     }
@@ -322,13 +333,27 @@ function lastTypeNoun(phrase) {
 export function makeTarget(phraseIn) {
   const said = squash(phraseIn);
   let phrase = said.replace(/^(?:the|a|an|my|our|your|its|their|some|any) /, '').trim();
+  const hadArticle = phrase !== said;
   // "Chitra Iyer's status" is "the status of Chitra Iyer".
   const owner = phrase.indexOf(` ${POSS} `);
   if (owner > 0) phrase = `${phrase.slice(owner + 3)} of ${phrase.slice(0, owner)}`;
   phrase = phrase.split(POSS).join(' ').replace(/\s+/g, ' ').trim();
+  if (HEARD.wire) {
+    // "The name in the response", "the returned id", "the email property": where it is and what
+    // it is are already known; what is left is the name of the field.
+    let named = phrase;
+    // With no page in the recording, "the text field" is the field called text.
+    if (HEARD.wireOnly) named = named.replace(/\btextfield\b/g, 'text field').replace(/ field(?= (?:of|in|for|on) |$)/, '');
+    const bare = named
+      .replace(/ (?:in|of|from|on|inside|within) (?:the |this |that |its )?(?:response|response body|body|payload|result|json|reply|output|returned (?:data|object|json|body))$/, '')
+      .replace(/ (?:property|attribute|param|parameter|flag|key)(?= (?:of|in|for|on) |$)/, '')
+      .replace(/\be ?mail address\b/, 'email')
+      .replace(/^returned (?=\S)/, '');
+    if (bare) phrase = bare;
+  }
   const target = { phrase };
   // "the delete button" names something; "user deleted" may simply be words on the page.
-  if (phrase !== said) target.article = true;
+  if (hadArticle) target.article = true;
 
   if (DEICTIC_ALONE.test(phrase)) {
     target.deictic = phrase === 'it' ? 'last' : 'pointer';
@@ -347,10 +372,15 @@ export function makeTarget(phraseIn) {
   // Ordinals: "second item", "last row", "item number 3"
   const words = phrase.split(' ');
   const kept = [];
+  // "The role of the second user": the ordinal counts users, not roles.
+  const prepAt = (SCOPE_PREP.exec(phrase) || { index: -1 }).index;
+  let charAt = 0;
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
+    if (i > 0) charAt += words[i - 1].length + 1;
     if (w in ORDINALS && target.ordinal === undefined) {
       target.ordinal = ORDINALS[w];
+      if (prepAt > 0 && charAt > prepAt) target.ordinalIn = 'scope';
       // "Last saved", "first name": the word may be part of what the thing is called. The page decides.
       if (/^[a-z]+$/.test(w) && words.length > 1) target.asName = phrase;
       continue;
@@ -379,6 +409,14 @@ export function makeTarget(phraseIn) {
 
   const kind = splitKind(head);
   if (kind) { target.kindOf = kind.kind; target.kindRest = kind.rest; }
+  // Where a message goes: "a message to the orders channel", "an email to asha@ledger.test".
+  const going = kind ? / ?(?:to|into|in|on) (?:the |a |an |my |our )?(.+)$/.exec(` ${kind.rest}`) : null;
+  const where = going ? going[1] : (kind && target.scope && sp && /^\s(?:in|on|inside|within)\s/.test(sp[0]) ? target.scope : '');
+  if (where) {
+    const dest = contentTokens(where).filter((w) => !/^(?:channel|channels|room|group|thread|conversation|chat|queue|topic|inbox|list|team|user|customer|address|number|slack|discord|teams)$/.test(w));
+    if (dest.length) target.dest = dest;
+    if (going) { kind.rest = kind.rest.slice(0, Math.max(0, kind.rest.length - going[0].trim().length)).trim(); target.kindRest = kind.rest; target.destRest = going[0].trim(); }
+  }
 
   // "The heading text", "the button label": the text of that element, so the element itself.
   const worded = /^(.+) (?:text|label|caption|wording|copy)$/.exec(head);
@@ -474,7 +512,7 @@ function parseValue(input, env) {
   const q = /^qzq(\d+)qzq$/.exec(s);
   if (q) return { type: 'string', value: env.quotes[Number(q[1])], quoted: true };
 
-  if (/^(?:nothing|empty|blank|none)$/.test(s)) return { type: 'empty' };
+  if (/^(?:nothing|empty|blank|none|null|nil|undefined|not set|unset)$/.test(s)) return { type: 'empty' };
 
   const between = new RegExp(`^between (${NUM})(?: ?${UNIT})? (?:and|to) (${NUM})(?: ?(${UNIT}))?$`).exec(s);
   if (between) return { type: 'number', op: 'between', value: Number(between[1]), value2: Number(between[2]), unit: normaliseUnit(between[3]) };
@@ -568,9 +606,13 @@ function takeVerb(pred, classes) {
 const PERSON = /^(?:i|we|you|user|the user|users|one|customer|the customer|they|a user)$/;
 const EXPLETIVE = /^there$/;
 const PAGEISH = /^(?:it|the page|page|this page|the app|app|the site|site|the screen|screen|the website|website|the ui|ui|the system|system|the application|application|the browser|browser|everything|the form|the view)$/;
+// Whoever is doing the work, when it is not a page: "the bot should reply", "the api should return".
+const ACTOR = /^(?:it|the app|app|the system|system|the application|application|everything|the bot|bot|the service|service|the backend|backend|the server|server|the api|api|the endpoint|endpoint|the handler|handler|the webhook|the integration|integration|the worker|worker|the job|the function|the lambda|the command|the slash command)$/;
 const URL_SUBJ = /^(?:the )?(?:url|address|address bar|path|route|location|current url|page url|browser url|link in the address bar)$/;
+// On a recording with no page, "the address" and "the location" are fields like any other.
+const URL_SUBJ_WIRE = /^(?:the )?(?:url|current url|page url|browser url|address bar)$/;
 const TITLE_SUBJ = /^(?:the )?(?:page title|tab title|title of the page|document title|window title|browser title|title of the tab|tab name)$/;
-const CONSOLE_SUBJ = /^(?:the )?(?:console|browser console|dev console|logs?|console logs?|js console|javascript console)$/;
+const CONSOLE_SUBJ = /^(?:the )?(?:console|browser console|dev console|logs?|console logs?|js console|javascript console|server logs?|application logs?|app logs?|service logs?|log output|log file|log lines?|output|server output|stdout|stderr|terminal output)$/;
 const NET_WORDS = /\b(?:requests?|api|apis|calls?|endpoints?|responses?|server|backend|network|status code|http|xhr|fetch|webhook|payload)\b/;
 // "get" and "delete" are ordinary verbs too, so they only count as HTTP methods next to plumbing words.
 // "the get orders request" names a method too; "I should get the orders response" does not.
@@ -594,7 +636,7 @@ function note(text, why) {
 
 function parseConsole(clause) {
   const c = clause;
-  if (!/\b(?:console|javascript|js|exceptions?|uncaught|stack ?trace)\b/.test(c)) return null;
+  if (!/\b(?:console|javascript|js|exceptions?|uncaught|stack ?trace)\b|\b(?:in|on|from|to) (?:the )?(?:server |application |app |service )?(?:logs?|output|stdout|stderr)\b/.test(c)) return null;
   if (!/\b(?:errors?|exceptions?|warnings?|clean|empty|clear|nothing|logged|logs?|red|issues?|problems?)\b/.test(c)) return null;
   const level = /\bwarnings?\b/.test(c) && !/\berrors?\b/.test(c) ? 'warning' : 'error';
   const negative = /\b(?:no|not|zero|without|clean|empty|clear|nothing|free of|never|any)\b/.test(c);
@@ -611,12 +653,35 @@ const NET_PRED = new RegExp(`^${NET_ADV}(?:return|respond|reply|come back|succee
 const NET_ACT = new RegExp(`^${NET_ADV}(?:call|hit|send|make|fire|trigger|issue|request|fetch|ping|invoke|post to|talk to)\\b`);
 const NET_FIXED = /\bno (?:failed|failing|broken) (?:requests?|calls?|api calls?)\b|\bno network errors?\b|\b(?:all|every) (?:the )?(?:requests?|calls?|api calls?) should\b|\bno (?:api |network |http |new |more |extra |additional )?(?:requests?|calls?) should\b|\bshould not (?:make|send|fire|trigger|issue) (?:any|a|an) (?:api |network |http |new |more )?(?:requests?|calls?)\b|\bnothing should fail\b/;
 const NET_PERSON = /^(?:i|we|you|it|this|that|they|the app|the page|the site|the system|the form|the ui|the browser|the client|the frontend|)$/;
+// Reaching another service: "call Slack", "notify Stripe", "post to the webhook".
+const OUT_ACT = new RegExp(`^${NET_ADV}(?:call|hit|ping|invoke|notify|contact|reach|query|talk to|post to|send (?:a |an |the )?(?:request|call|event|payload|data|webhook) to|make (?:a |an )?(?:request|call) to|reach out to|request)\\b`);
+
+// HTTP statuses by name. "Not found" and "no content" must be read before "not" and "no" are.
+const STATUS_NAMES = {
+  __proto__: null,
+  'internal server error': 500, 'unprocessable entity': 422, 'unprocessable content': 422, 'unsupported media type': 415,
+  'method not allowed': 405, 'too many requests': 429, 'service unavailable': 503, 'payload too large': 413, 'gateway timeout': 504,
+  'request timeout': 408, 'payment required': 402, 'not implemented': 501, 'not acceptable': 406, 'moved permanently': 301,
+  'not modified': 304, 'bad gateway': 502, 'bad request': 400, 'no content': 204, 'not found': 404, 'server error': '5xx',
+  'client error': '4xx', unprocessable: 422, unauthorized: 401, unauthorised: 401, unauthenticated: 401, 'rate limited': 429,
+  forbidden: 403, conflict: 409, accepted: 202, created: 201, redirect: '3xx', 'a redirect': '3xx'
+};
+const STATUS_NAME_RX = Object.keys(STATUS_NAMES).sort((a, b) => b.length - a.length).join('|');
+
+const DURATION_RX = `\\b(?:less than|under|within|below|faster than|in under|in less than|at most|no more than|in|inside) (${NUM}|a|an|one|half a) ?(ms|milliseconds?|seconds?|secs?|s)\\b`;
+// Words in a sentence about a request that say nothing about which request it is.
+const NET_STOP = /\b(?:should|not|never|be|the|a|an|to|it|i|we|you|of|with|from|for|and|that|this|my|our|any|all|every|no|there|as|at|on|in|by|out|back|up|its|their)\b/g;
+const NET_PLUMBING = /\b(?:post|put|patch|get|delete|call|calls|called|calling|send|sends|sent|make|makes|made|hit|hits|fire|fires|fired|trigger|triggers|triggered|return|returns|returned|respond|responds|reply|replies|answer|answers|succeed|succeeds|fail|fails|gets|receive|receives|received|status|code|once|twice|times?|only|exactly|successful|successfully|success|ok|okay|error|errors|failed|go|goes|come|comes|give|gives|happen|happens|issued|issue|requested|sees?|new|another|second|finish|finishes|complete|completes|take|takes|done|time|latency|duration|notify|notified|contact|contacted|reach|reached|pinged|ping|invoke|invoked|query|queried|messaged|talk|talks|quick|quickly|fast|slow|fine|pass|work|works|through|rejected|denied|refused|blocked|timeout|service|bot|handler|integration|worker|system|app|application|page|site|client|frontend|browser|form|ui|outbound|outgoing|external)\b/g;
+// "The call to Slack", "a request to the payments api": a request named by where it goes.
+const CALL_TO = /^(?:(?:api|http|network|outbound|outgoing|external) )?(?:calls?|requests?) (?:to|for|against) \S/;
+const CALL_NOUN = /^(?:there should (not |never )?be )?(no |an? |any |one |(\d+) )?(?:(?:api|http|network|outbound|outgoing|external) )?(?:calls?|requests?) (?:to|for|against) \S/;
+const BEING_CALLED = /^(?:not |never )?(?:be|get) (?:called|sent|made|fired|triggered|hit|requested|issued|notified|contacted|pinged|reached|invoked|messaged)\b/;
 
 /**
  * Is this sentence about the wire rather than the page? "Call", "request", "response" and
- * "server" are ordinary words too ("the Call plumber task", "missed calls should be 3"), so the
+ * "server" are ordinary words too ("the Call plumber task", "missed calls should be 250"), so the
  * subject has to be a request and the predicate something a request does, or the sentence has to
- * name a path or ask for a status code. Returns { subj, pred } or null.
+ * name a path, a service, or a status code. Returns { subj, pred, ... } or null.
  */
 function aboutNetwork(c, pathLit, getStatus) {
   const at = (' ' + c + ' ').indexOf(' should ');
@@ -624,30 +689,88 @@ function aboutNetwork(c, pathLit, getStatus) {
   const pred = at === -1 ? '' : c.slice(at + 'should '.length).trim();
   const parts = { subj, pred };
   if (pathLit || getStatus || NET_FIXED.test(c)) return parts;
+  // "There should be no call to Slack", "a request to the payments api"
+  if (CALL_NOUN.test(c)) return { ...parts, callNoun: true };
   if (at === -1) {
     // "login request 401", "orders api 200"
-    return new RegExp(`(?:^| )(?:request|api|api call|call|endpoint|response|status code)s? (?:status )?(?:code )?(?:is |= ?)?${HTTP_CODES}$`).test(c) ? parts : null;
+    if (new RegExp(`(?:^| )(?:request|api|api call|call|endpoint|response|status code)s? (?:status )?(?:code )?(?:is |= ?)?${HTTP_CODES}$`).test(c)) return parts;
+    // "a 404", "a 200 response", "status 201"
+    const bare = new RegExp(`^(a |an |the )?(?:http )?(status )?(?:code )?(?:of )?(?:[1-5]xx|${HTTP_CODES})( response| status| status code| error| code| back)?$`).exec(c);
+    if (bare && (bare[1] || bare[2] || bare[3] || HEARD.wireOnly)) return { ...parts, bare: true };
+    // "not found", "a bad request response"
+    const name = HEARD.wire ? new RegExp(`^(?:a |an |the )?(${STATUS_NAME_RX})( response| status| error)?$`).exec(c) : null;
+    if (name && (name[2] || HEARD.wireOnly)) return { ...parts, named: STATUS_NAMES[name[1]], namedText: name[1] };
+    return null;
+  }
+  const p = stripTrailing(pred);
+  const head = NET_HEAD.test(subj) || CALL_TO.test(subj);
+  const actor = NET_PERSON.test(subj) || ACTOR.test(subj);
+  // "It should return not found", "I should get unauthorized", "the response should be forbidden"
+  if (actor || head) {
+    const be = head || (HEARD.wire && /^(?:it|this|that|)$/.test(subj)) ? '|be' : '';
+    const named = new RegExp(`^${NET_ADV}(?:return|respond with|reply with|answer with|come back (?:as|with)|give(?: me| us)?|get|receive|send back${be})(?: back)?(?: a| an| the)?(?: status)?(?: code)?(?: of)? (${STATUS_NAME_RX})(?: status| response| error| code)?$`).exec(p);
+    // "It should be accepted" and "it should be created" say that it worked, not which status.
+    const outcomeWord = named && !head && /^(?:not |never )?be /.test(p) && /^(?:accepted|created|redirect|a redirect)$/.test(named[1]);
+    if (named && !outcomeWord) return { ...parts, named: STATUS_NAMES[named[1]], namedText: named[1] };
   }
   if (NET_STATUS_SUBJ.test(subj)) return parts;
-  if (NET_HEAD.test(subj)) {
+  // "The status should be 2xx"
+  if (/(?:^| )status$/.test(subj) && /^(?:be|equal|return|show)(?: a| an)? [1-5]xx$/.test(p)) return parts;
+  if (head) {
     if (NET_PRED.test(pred)) return parts;
     // "the response should be 200" - but "missed calls should be 250" is a number on the page.
-    const code = new RegExp(`^${NET_ADV}(?:be|equal|show|say|read|give|have)(?: a| an| the)?(?: status)?(?: code)?(?: of)? ${HTTP_CODES}$`).test(stripTrailing(pred));
-    return code && !/s$/.test(subj) ? parts : null;
+    const code = new RegExp(`^${NET_ADV}(?:be|equal|show|say|read|give|have)(?: a| an| the)?(?: status)?(?: code)?(?: of)? ${HTTP_CODES}$`).test(p);
+    if (code && !/s$/.test(subj)) return parts;
   }
   // "it should call the login api", "it should send a request", "it should make an api call"
-  if (NET_PERSON.test(subj) && NET_ACT.test(pred) && new RegExp(`\\b(?:${NET_NOUNS}|server|backend)\\b`).test(pred)) return parts;
+  if (actor && NET_ACT.test(pred) && new RegExp(`\\b(?:${NET_NOUNS}|server|backend)\\b`).test(pred)) return parts;
+  // "it should call Slack", "it should notify the payment service"
+  if (actor && OUT_ACT.test(pred) && mentionsPeer(pred)) return parts;
+  // "Slack should be called", "Stripe should return 200", "Slack should not be notified"
+  const who = tokenize(subj);
+  if (who.length && who.length <= 3 && who.every((w) => HEARD.peers.has(w)) && (NET_PRED.test(pred) || /^(?:not |never )?(?:be (?:notified|contacted|pinged|reached|invoked|messaged)|receive|get|answer)\b/.test(pred))) return parts;
+  // "it should respond in under 200 ms", "the response time should be under a second"
+  if (actor && new RegExp(`^${NET_ADV}(?:respond|reply|answer|return|come back|finish|complete|be done|take)\\b.*\\b(?:ms|milliseconds?|seconds?|secs?)\\b`).test(pred)) return parts;
+  if (/(?:^| )(?:response time|latency|round trip|time taken|duration)$/.test(subj) && /\b(?:ms|milliseconds?|seconds?|secs?)\b/.test(pred)) return parts;
   return null;
 }
 
-function parseNetwork(clause, env) {
-  const c = stripTrailing(clause);
+/** Which request a sentence names, from the words that are not plumbing. */
+function requestHint(c, pathLit) {
+  if (pathLit) return pathLit[1];
+  const clean = (s) => squash(s
+    .replace(new RegExp(DURATION_RX, 'g'), ' ')
+    .replace(NET_STOP, ' ')
+    .replace(new RegExp(NET_WORDS.source, 'g'), ' ')
+    .replace(NET_PLUMBING, ' ')
+    .replace(/\b[1-5](?:\d\d|xx)\b/g, ' ')
+    .replace(/\d+/g, ' '));
+  const at = (' ' + c + ' ').indexOf(' should ');
+  const pre = at === -1 ? c : c.slice(0, Math.max(0, at));
+  const post = at === -1 ? '' : c.slice(at + 'should '.length);
+  // Named before "should": "the login request should return 401", "Slack should be called".
+  const named = clean(pre);
+  if (named || !post) return named;
+  // Named as what is called: "it should call the login api", "a request should be sent to Twilio".
+  if (NET_ACT.test(post) || OUT_ACT.test(post) || BEING_CALLED.test(post) || /^(?:not |never )?be (?:no |an? |any )?(?:calls?|requests?)\b/.test(post)) return clean(post);
+  // Or as where the answer comes from: "I should get a 401 from the login api". Anything else
+  // after the verb ("for a missing user", "when the cart is empty") describes, and names nothing.
+  const from = /\b(?:from|to|by|against) (?:the |a |an )?(.+)$/.exec(post);
+  if (from && (NET_WORDS.test(from[1]) || mentionsPeer(from[1]))) return clean(from[1]);
+  return '';
+}
+
+function parseNetwork(clauseIn, env) {
+  let c = stripTrailing(clauseIn);
   const pathLit = /(?:^|\s)(\/[a-z0-9_\-./:{}]+)/.exec(c);
   // "I should get a 401", "it should return 200", "we should get 200 from the server". Not "I should
   // get 200 points" or "I should see a 404 page", which are about the page.
   const getStatus = new RegExp(`\\bshould (?:not )?(?:(?:get|receive|return|respond with|come back with|give(?: me| us)?) (?:back )?(?:a |an |the )?(?:http )?(?:status )?(?:code )?(?:of )?(?:[1-5]xx|${HTTP_CODES})|see (?:a |an )(?:http )?(?:status )?(?:code )?(?:of )?(?:[1-5]xx|${HTTP_CODES}))(?= (?:status|response|error|code|from|for|when|after|on|back|and|but|here|now|instead)\\b|$)`).test(c);
   const about = aboutNetwork(c, pathLit, getStatus);
   if (!about) return null;
+  // A status given by name is taken out before the rest is read: "not found" is not a negation.
+  const namedNeg = about.named !== undefined && /\bshould (?:not|never)\b/.test(c);
+  if (about.named !== undefined) c = c.replace(new RegExp(`\\b${about.namedText}\\b(?: status| response| error| code)?`), ' ').replace(/\s+/g, ' ').trim();
   // What the request does is in the predicate; "the api call should succeed" is not "should call".
   const pred = about.pred || c;
 
@@ -655,14 +778,7 @@ function parseNetwork(clause, env) {
   const method = mm ? (mm[1] || mm[2] || mm[3]) : undefined;
   const neg = /\bshould not\b|\bshould never\b|^no\b|\bnot be\b/.test(c);
 
-  // What the request is about: words that are not plumbing.
-  const hintSource = c
-    .replace(/\bshould\b.*$/, (m) => (NET_WORDS.test(c.replace(/\bshould\b.*$/, '')) || pathLit ? '' : m))
-    .replace(/\b(?:should|not|be|the|a|an|to|it|i|we|of|with|from|for|and|that|this|my|any|all|every|no|there)\b/g, ' ')
-    .replace(new RegExp(NET_WORDS.source, 'g'), ' ').replace(/\b(?:post|put|patch|get|delete)\b/g, ' ')
-    .replace(/\b(?:call|calls|called|send|sends|sent|make|makes|made|hit|hits|fire|fires|fired|trigger|triggers|triggered|return|returns|respond|responds|succeed|succeeds|fail|fails|get|gets|receive|status|code|once|twice|times?|only|exactly|successful|successfully|ok|okay|error|errors|failed|go|goes|out|back|come|comes|give|gives|happen|happens|issued|requested|sees?|new|another|second)\b/g, ' ')
-    .replace(/\b[1-5](?:\d\d|xx)\b/g, ' ');
-  const hint = pathLit ? pathLit[1] : squash(hintSource.replace(/\d+/g, ' '));
+  const hint = requestHint(c, pathLit);
   const target = hint ? { phrase: hint, tokens: pathLit ? tokenize(hint) : contentTokens(hint), path: pathLit ? pathLit[1] : undefined } : null;
   const base = { target, method: method ? method.toUpperCase() : undefined };
 
@@ -672,15 +788,23 @@ function parseNetwork(clause, env) {
   if (/\bno (?:api |network |http |new |more |extra |additional )?(?:requests?|calls?) should\b|\bshould not (?:make|send|fire|trigger|issue) (?:any|a|an) (?:api |network |http |new |more )?(?:requests?|calls?)\b/.test(c) && !hint) {
     return exp('network', { ...base, target: null, op: 'none' });
   }
+  // "There should be no call to Slack", "a call to Stripe", "there should be 2 requests to the orders api"
+  if (about.callNoun) {
+    const m = CALL_NOUN.exec(c);
+    const none = Boolean(m[1]) !== (m[2] === 'no ');
+    return exp('network', { ...base, op: none ? 'notCalled' : 'called', value: m[3] && !none ? Number(m[3]) : undefined });
+  }
 
+  if (about.named !== undefined) return exp('network', { ...base, op: 'status', value: about.named, negated: namedNeg || undefined });
   const code = /\b([1-5]\d\d)\b/.exec(c);
   const cls = /\b([1-5])xx\b/.exec(c);
-  const dur = new RegExp(`\\b(?:less than|under|within|below|faster than|in under|in less than) (${NUM}) ?(ms|milliseconds?|seconds?|secs?|s)\\b`).exec(c);
+  const dur = new RegExp(DURATION_RX).exec(c);
   if (dur) {
-    const ms = /^(?:ms|milli)/.test(dur[2]) ? Number(dur[1]) : Number(dur[1]) * 1000;
-    return exp('network', { ...base, op: 'duration', value: ms });
+    const n = /^(?:a|an|one)$/.test(dur[1]) ? 1 : dur[1] === 'half a' ? 0.5 : Number(dur[1]);
+    const ms = /^(?:ms|milli)/.test(dur[2]) ? n : n * 1000;
+    return exp('network', { ...base, op: 'duration', value: ms, negated: neg || undefined });
   }
-  if (code && /\b(?:status|return|respond|response|code|get|receive|give|come back|be|with)\b/.test(c)) {
+  if (code && (about.bare || /\b(?:status|return|respond|response|code|get|receive|give|come back|be|with)\b/.test(c))) {
     return exp('network', { ...base, op: 'status', value: Number(code[1]), negated: neg || undefined });
   }
   if (cls) return exp('network', { ...base, op: 'status', value: `${cls[1]}xx`, negated: neg || undefined });
@@ -692,7 +816,7 @@ function parseNetwork(clause, env) {
     return exp('network', { ...base, op: 'status', value: neg ? 'ok' : 'fail' });
   }
   const times = /\b(once|twice|only once|exactly once|(\d+) times?)\b/.exec(c);
-  if (new RegExp(`^${NET_ADV}(?:be called|be sent|be made|be fired|be triggered|be hit|be requested|be issued|go out|happen|fire|call|hit|send|make|trigger|issue|request|fetch|ping|invoke|post to|talk to)\\b`).test(pred)) {
+  if (new RegExp(`^${NET_ADV}(?:be called|be sent|be made|be fired|be triggered|be hit|be requested|be issued|be notified|be contacted|be pinged|be reached|be invoked|be messaged|go out|happen|fire|call|hit|send|make|trigger|issue|request|fetch|ping|invoke|notify|contact|reach|query|post to|talk to|receive|get)\\b`).test(pred)) {
     if (neg) return exp('network', { ...base, op: 'notCalled' });
     let count;
     if (times) count = times[2] ? Number(times[2]) : /twice/.test(times[1]) ? 2 : 1;
@@ -752,7 +876,7 @@ function takeCount(s) {
   if (!m || /^(?:of|out of|percent|to|and|or)\b/.test(m[4])) return null;
   let op = m[1] ? COUNT_BOUND[m[1]] : 'eq';
   if (m[3]) op = m[3] === 'more' ? 'gte' : 'lte';
-  return { op, value: Number(m[2]), noun: m[4], bound: Boolean((m[1] && op !== 'eq') || m[3]) };
+  return { op, value: Number(m[2]), noun: m[4].replace(/ (?:back|in return|in total|altogether)$/, ''), bound: Boolean((m[1] && op !== 'eq') || m[3]) };
 }
 
 function makeScoped(phrase, scopePhrase) {
@@ -765,6 +889,9 @@ function makeScoped(phrase, scopePhrase) {
   }
   return t;
 }
+
+// Things a service sends rather than shows.
+const SENDABLE = /^(?:e?mails?|sms|texts?|webhooks?|events?|notifications?|messages?|alerts?|requests?|calls?|jobs?|tasks?|repl(?:y|ies)|reactions?|invites?|invitations?|receipts?|invoices?|reminders?|pings?|pushes|dms?|tickets?|comments?|payloads?|updates?)$/;
 
 /** Object of "should see ..." / "there should be ..." */
 function parseObject(objIn, neg, env, scopePhrase) {
@@ -856,7 +983,7 @@ function parseBeComplement(target, compIn, neg, env) {
   let comp = compIn.replace(LEADING_ADVERBS, '').trim();
   if (!comp) return null;
 
-  if (/^(?:not |no longer )/.test(comp)) { neg = !neg; comp = comp.replace(/^(?:not |no longer )/, ''); }
+  if (/^(?:not |no longer )/.test(comp) && !/^not (?:found|modified|acceptable|implemented|allowed)$/.test(stripTrailing(comp))) { neg = !neg; comp = comp.replace(/^(?:not |no longer )/, ''); }
 
   // State words, tried with and without trailing adverbs.
   for (const candidate of [comp, stripTrailing(comp)]) {
@@ -888,6 +1015,13 @@ function parseBeComplement(target, compIn, neg, env) {
 
   if (VISUAL_WORDS.test(cleaned) && cleaned.split(' ').length <= 3) {
     return note(null, 'EXPECT checks behaviour and content, not colours or styling yet');
+  }
+
+  // "Should be a number", "should be a valid email", "should be positive": what kind of value it is.
+  const fmt = /^(?:a |an )?(?:valid |proper |real )?(number|numeric|integer|int|whole number|float|decimal|string|boolean|bool|array|list|object|date|datetime|timestamp|uuid|guid|email|email address|url|uri|link|positive|negative)(?: value| number| field| type)?$/.exec(cleaned);
+  if (fmt) {
+    const format = { __proto__: null, numeric: 'number', int: 'integer', 'whole number': 'integer', float: 'number', decimal: 'number', bool: 'boolean', list: 'array', datetime: 'date', timestamp: 'date', guid: 'uuid', 'email address': 'email', uri: 'url', link: 'url' }[fmt[1]] || fmt[1];
+    return exp('format', { target, format, negated: neg || undefined });
   }
 
   // "should be clickable" style adjectives handled above; now values.
@@ -935,6 +1069,7 @@ function parseSayComplement(target, verb, restIn, neg, env, subjIsPage) {
     if (target && !target.deictic && target.phrase) {
       counted.scope = target.phrase; counted.scopeTokens = target.allTokens || target.tokens;
       counted.head = counted.head || counted.phrase; counted.headTokens = counted.headTokens || counted.tokens;
+      if (target.ordinal) counted.scopeOrdinal = target.ordinal;
     }
     let op = opMap[cnt[1]] || 'eq';
     if (neg) op = CMP_FLIP[op];
@@ -956,15 +1091,19 @@ function parseSayComplement(target, verb, restIn, neg, env, subjIsPage) {
   }
 
   // "show an error", "display a spinner", "show no errors", "have an error message saying x"
-  const lead = /^(?:a|an|the|some|any|no|zero|one) /.exec(rest);
+  const lead = SAYS_NONE.test(rest) ? null : /^(?:a|an|the|some|any|no|zero|one) /.exec(rest);
   if (lead) {
     const noun = rest.slice(lead[0].length);
     const saying = splitSaying(noun);
     const head = saying ? saying.head : stripTrailing(noun);
     const k = splitKind(head);
     const negLead = /^(?:no|zero) /.test(rest);
-    if (k || subjIsPage) {
+    // "The response should have an id", "the table should contain a delete button": something by
+    // that name is in it. ("Should contain the word X" and "should have the text X" are about words.)
+    const holds = /^(?:have|include|contain|list|carry|come with)$/.test(verb) && !/^(?:word|words|text|message|label|value|title|phrase|string|letters?|characters?|digits?|numbers?|same|following|right|correct|wrong) /.test(noun + ' ') && !/^\d/.test(noun);
+    if (k || subjIsPage || holds) {
       const t = makeTarget(head);
+      if (holds && !k) t.article = true;
       if (target && !subjIsPage && !target.deictic && target.phrase) {
         t.scope = target.phrase; t.scopeTokens = target.allTokens || target.tokens;
         t.head = t.phrase; t.headTokens = t.tokens;
@@ -1015,6 +1154,7 @@ function parseShould(clause, env) {
   let pred = clause.slice(idx + 'should '.length).trim();
   if (clause.startsWith('should ')) { subj = ''; pred = clause.slice(7).trim(); }
 
+  pred = pred.replace(/(?:[, ]+as well)+$/, '');
   let neg = false;
   const stripNeg = () => {
     const m = /^(?:not|never|no longer|not ever|by no means)\b ?/.exec(pred);
@@ -1033,7 +1173,7 @@ function parseShould(clause, env) {
     const p = stripTrailing(pred);
     const be = /^(?:be|stay|remain|still be) (.+)$/.exec(p);
     const state = be ? lookupState(be[1]) : null;
-    const shows = state === 'visible' || Boolean(takeVerb(p, ['appear']) && !takeVerb(p, ['appear']).rest);
+    const shows = state === 'visible' || Boolean(takeVerb(p, ['appear']) && !takeVerb(p, ['appear']).rest) || /^(?:(?:be|get) (?:sent|posted|delivered|published|returned|received|raised|logged|thrown|given|sent back|sent out)|go out|come back)$/.test(p);
     const hides = state === 'hidden' || Boolean(takeVerb(p, ['disappear']) && !takeVerb(p, ['disappear']).rest);
     if (shows || hides) {
       const o = parseObject(subj, shows === neg, env);
@@ -1073,9 +1213,33 @@ function parseShould(clause, env) {
   }
   if (/^(?:everything|all of it|the rest)$/.test(subj) && takeVerb(pred, ['same'])) return [exp('activity', { op: 'nothing' })];
 
+  // "The log should say user created", "the logs should not mention the password"
+  if (CONSOLE_SUBJ.test(subj)) {
+    const said = /^(?:say|show|contain|include|mention|have|print|read|list)\b ?(.*)$/.exec(pred);
+    const lead = /^(?:the (?:text|message|line|words?) |a line (?:saying|with|that says) |an entry (?:saying|for) )/;
+    const short = said ? stripTrailing(said[1]).replace(lead, '') : '';
+    const quoted = /^qzq\d+qzq$/.test(short);
+    const words = quoted ? short : (said ? stripTrailingForValue(said[1]).replace(lead, '') : '');
+    if (words && !/^(?:an? |any |no |some )?(?:errors?|exceptions?|warnings?)$/.test(short)) {
+      return [exp('console', { op: neg ? 'notSays' : 'says', text: restoreQuotes(words, env.quotes), textAlt: !quoted && short && short !== words ? restoreQuotes(short, env.quotes) : undefined, quoted: quoted || undefined })];
+    }
+  }
+  // "It should log an error", "an error should be logged", "it should log user created"
+  const logs = /^log (?!in\b|out\b|me\b|us\b|him\b|her\b|them\b|the user\b)(.+)$/.exec(stripTrailing(pred)) || (/^be logged$/.test(stripTrailing(pred)) && subj ? [null, subj] : null);
+  if (logs && (logs[0] === null || ACTOR.test(subj) || PERSON.test(subj) || subj === '')) {
+    const what = logs[1].replace(/^(?:an? |any |the |some )/, '');
+    const none = /^no /.test(logs[1]) || /^(?:nothing|none)$/.test(logs[1]);
+    const level = /^(?:no )?(?:errors?|exceptions?)$/.test(what) ? 'error' : /^(?:no )?warnings?$/.test(what) ? 'warning' : null;
+    if (level) return [exp('console', { op: neg !== none ? 'none' : 'some', level })];
+    if (none) return [exp('console', { op: neg ? 'some' : 'none', level: 'error' })];
+    return [exp('console', { op: neg ? 'notSays' : 'says', text: restoreQuotes(logs[1], env.quotes) })];
+  }
   // Console
   if (CONSOLE_SUBJ.test(subj) || parseConsole(clause)) {
-    const c = parseConsole(clause) || exp('console', { op: /\b(?:clean|empty|clear)\b/.test(pred) !== neg ? 'none' : 'some', level: 'error' });
+    const c = parseConsole(clause) || exp('console', {
+      op: /\b(?:clean|empty|clear|no|zero|without|nothing|free of)\b/.test(pred) !== neg ? 'none' : 'some',
+      level: /\bwarnings?\b/.test(pred) && !/\berrors?\b/.test(pred) ? 'warning' : 'error'
+    });
     return [c];
   }
   // Network
@@ -1083,7 +1247,7 @@ function parseShould(clause, env) {
   if (net) return [net];
 
   // URL / title subjects
-  if (URL_SUBJ.test(subj)) {
+  if ((HEARD.wireOnly ? URL_SUBJ_WIRE : URL_SUBJ).test(subj)) {
     const u = parseUrlClause(subj, pred, neg, env);
     if (u) return [u];
   }
@@ -1099,7 +1263,8 @@ function parseShould(clause, env) {
 
   const isPerson = PERSON.test(subj) || subj === '';
   const isThere = EXPLETIVE.test(subj);
-  const isPage = PAGEISH.test(subj);
+  // With no page in the recording, "the page" is a field ("page": 2), and so is "the form".
+  const isPage = HEARD.wireOnly ? ACTOR.test(subj) : (PAGEISH.test(subj) || ACTOR.test(subj));
 
   // A number as the subject is a count: "3 items should be in the cart", "2 errors should appear".
   const counted = takeCount(subj);
@@ -1109,7 +1274,7 @@ function parseShould(clause, env) {
     if (place) {
       const complement = stripTrailing(place[1]);
       const where = /^(?:in|on|inside|within|under|at) (?:the |my )?(.+)$/.exec(complement);
-      if (where || !complement || /^(?:visible|shown|listed|displayed|there|present|left|remaining|showing)$/.test(complement)) {
+      if (where || !complement || /^(?:visible|shown|listed|displayed|there|present|left|remaining|showing|returned|sent|sent back|received|fetched|found|included|loaded|retrieved|given|given back|delivered|posted|created|queued)$/.test(complement)) {
         let op = counted.op;
         if (neg) op = CMP_FLIP[op];
         return [exp('count', { target: makeTarget(where ? `${ns[3]} in ${where[1]}` : ns[3]), op, value: Number(ns[2]), literal: ns[1] ? undefined : `${ns[2]} ${ns[3]}` })];
@@ -1148,11 +1313,62 @@ function parseShould(clause, env) {
     return [note(clause, 'could not tell which element this is about')];
   }
 
+  // "The response should be an error", "it should be a failure"
+  if (/^(?:it|this|that|the (?:response|result|reply|answer|request|call|api))$/.test(subj) && /^be (?:an? )?(?:error|failure|error response|failure response)$/.test(stripTrailing(pred))) {
+    return [exp('exists', { op: neg ? 'absent' : 'present', target: makeTarget('error'), inResponse: HEARD.wire || undefined })];
+  }
+  // "The token should be in the response", "the password should not be in the body"
+  if (HEARD.wire && subj && !isPage && !isPerson && /^(?:be|appear|show up|be present|be included) (?:in|on|inside|within|part of) (?:the |this )?(?:response|response body|body|payload|result|reply|output|json|returned (?:data|object))$/.test(stripTrailing(pred))) {
+    return [exp('exists', { op: neg ? 'absent' : 'present', target: { ...makeTarget(subj), article: true } })];
+  }
+  // "It should return 3 users", "the api should return an error", "it should give back the token"
+  if (isPage || isPerson || /^(?:the )?(?:response|request|api|endpoint|call|server|backend|service|query)$/.test(subj)) {
+    const back = /^(?:return|give back|send back|hand back|respond with|reply with|answer with|come back with|produce|yield|output|give me|give us)\b ?(?:back )?(.+)$/.exec(pred);
+    if (back) {
+      const rest = stripTrailing(back[1]);
+      if (/^(?:nothing|no (?:content|body|data)|an? empty (?:response|body|object|payload))$/.test(rest)) return [exp('state', { target: makeTarget('response'), op: neg ? 'filled' : 'empty', word: 'empty', not: neg || undefined })];
+      if (/^(?:ok|okay|success|successfully|fine|a success|an ok)(?: response| status| result)?$/.test(rest)) return [exp('outcome', { op: neg ? 'failure' : 'success' })];
+      if (/^(?:an? )?empty (?:list|array|collection|set|result set|results?)$|^no (?:results|items|records|entries|rows)$/.test(rest)) return [exp('count', { target: makeTarget('results'), op: neg ? 'gt' : 'eq', value: 0 })];
+      const o = parseObject(back[1], neg, env);
+      // "It should return an error" is about the answer itself, not about a call it made that failed.
+      if (o && o.kind === 'exists' && o.target && o.target.kindOf) o.inResponse = true;
+      if (o) return [o];
+    }
+  }
+  // "The bot should reply", "it should answer in the thread": a message goes out.
+  if (HEARD.wire && (isPage || isPerson) && /^(?:reply|write back|answer back|post a reply|send a reply|say something)(?: back)?(?: (?:in|on|to) (?:the |a )?(?:thread|channel|chat|conversation|user|customer))?$/.test(stripTrailing(pred))) {
+    return [exp('exists', { op: neg ? 'absent' : 'present', target: makeTarget('message') })];
+  }
+  // "It should respond": it answers, and the answer is not a failure.
+  if (HEARD.wireOnly && isPage && /^(?:respond|answer)$/.test(stripTrailing(pred))) return [exp('outcome', { op: neg ? 'failure' : 'success' })];
+  // "It should send an email", "it should post a message to the orders channel", "it should open a dialog"
+  if (isPage || isPerson) {
+    const made = /^(?:send|post|publish|deliver|push|dispatch|emit|fire|queue|enqueue|schedule|write|raise|open|trigger|leave|drop|create|make|add) (?:out |off )?((?:a|an|the|one|some|no|another|\d+) .+)$/.exec(stripTrailing(pred));
+    if (made) {
+      const o = parseObject(made[1], neg, env);
+      if (o && (o.kind === 'exists' || o.kind === 'count') && (HEARD.wire || (o.target && o.target.kindOf))) {
+        if (HEARD.wire && o.target && !o.target.kindOf) o.sentOut = true;
+        return [o];
+      }
+    }
+    // "It should email the customer", "it should notify the kitchen"
+    const did = HEARD.wire ? /^(email|message|notify|text|sms|dm|alert|charge|refund|page) (?!me\b|us\b)(.+)$/.exec(stripTrailing(pred)) : null;
+    const money = did && /^(?:charge|refund)$/.test(did[1]) ? parseValue(did[2].replace(/^(?:the (?:card|customer|user) )/, ''), env) : null;
+    if (money && money.type === 'number') return [exp('text', { target: makeTarget(`${did[1]} amount`), op: neg ? CMP_FLIP[money.op] : money.op, value: money.value, value2: money.value2, unit: money.unit, valueType: 'number' })];
+    if (did && !mentionsPeer(did[2])) {
+      const noun = { __proto__: null, email: 'email', message: 'message', notify: 'notification', text: 'sms', sms: 'sms', dm: 'message', alert: 'alert', charge: 'charge', refund: 'refund', page: 'alert' }[did[1]];
+      const t = makeTarget(`${noun} ${did[2].replace(ARTICLE, '')}`);
+      return [exp('exists', { op: neg ? 'absent' : 'present', target: t })];
+    }
+  }
+
   // "I should see ...", "there should be ..."
   if (isPerson) {
     const see = takeVerb(pred, ['see']);
     if (see && see.rest) {
-      const o = parseObject(see.rest, neg, env);
+      const got = /^(?:get|receive|be given|be getting)$/.test(see.verb);
+      const o = parseObject(/^(?:get|receive|have)$/.test(see.verb) ? stripTrailing(see.rest).replace(/ back$/, '') : see.rest, neg, env);
+      if (o && got && o.kind === 'exists' && o.target && o.target.kindOf) o.inResponse = true;
       if (o) return [o];
     }
     const outcomeP = takeVerb(pred, ['succeed', 'fail']);
@@ -1212,6 +1428,40 @@ function parseShould(clause, env) {
     return [exp('change', { target: target || makeTarget('it'), op, by: by ? Number(by[1]) : undefined })];
   }
 
+  // "A message should be sent to the orders channel", "the token should be returned", "an email
+  // should be queued": something comes into being. On a page only for the kinds of thing that
+  // are sent ("a notification should be sent"); with a service in the recording, for anything.
+  if (!subjIsPage && target) {
+    // What it should say may come last: "... should be posted to the orders channel saying new order".
+    const sayTail = /^(.*?),? (?:saying|that says|which says|that reads|reading|with the (?:text|message|words?)) (.+)$/.exec(stripTrailingForValue(pred));
+    const sentPred = sayTail ? sayTail[1] : stripTrailing(pred);
+    const sent = /^(?:(?:be|get) (sent|posted|delivered|published|dispatched|emitted|queued|enqueued|scheduled|received|pushed|fired|triggered|raised|issued|returned|included|provided|added|created|made|recorded|written|placed|opened)(?: out)?|go out|be on its way)(?: (?:to|in|into|on|for) (.+))?$/.exec(sentPred);
+    if (sent) {
+      // "A message saying new order should be posted ...": what it says is part of the check.
+      const subjSay = /^(.*?),? (?:saying|that says|which says|that reads|reading|with the (?:text|message|words?)) (.+)$/.exec(subj);
+      if (subjSay && !sayTail) {
+        const named = makeTarget(subjSay[1]);
+        const where = sent[2] && !/^(?:the )?(?:response|body|payload|result|reply|output)$/.test(sent[2]) ? makeTarget(`${subjSay[1]} to ${sent[2]}`) : named;
+        if (HEARD.wire || named.kindOf) {
+          return [exp('exists', { op: neg ? 'absent' : 'present', target: where, text: restoreQuotes(subjSay[2], env.quotes), quoted: /^qzq\d+qzq$/.test(subjSay[2]) || undefined, sentOut: HEARD.wire && !where.kindOf ? true : undefined })];
+        }
+      }
+      const verb = sent[1] || 'sent';
+      const back = /^(?:returned|included|provided)$/.test(verb);                    // in the answer
+      const made = /^(?:added|created|made|recorded|written|placed|opened)$/.test(verb);
+      const indefinite = /^(?:a|an|one|some|another|no) /.test(subj);
+      const sendable = Boolean(target.kindOf) || SENDABLE.test((target.head || target.phrase).split(' ').pop());
+      // "The status should be delivered" says what the status is; "an email should be delivered" that one went out.
+      const meant = target.kindOf ? (HEARD.wire || /^(?:sent|posted|delivered|published|dispatched|emitted|pushed|raised|issued)$/.test(verb))
+        : HEARD.wire && (back || (made ? indefinite : (indefinite || sendable)));
+      if (meant) {
+        const t = sent[2] && !/^(?:the )?(?:response|body|payload|result|reply|output)$/.test(sent[2]) ? makeTarget(`${subj} to ${sent[2]}`) : target;
+        const words = sayTail ? restoreQuotes(sayTail[2], env.quotes) : undefined;
+        return [exp('exists', { op: neg ? 'absent' : 'present', target: t, text: words, quoted: (sayTail && /^qzq\d+qzq$/.test(sayTail[2])) || undefined, sentOut: HEARD.wire && !back && !t.kindOf ? true : undefined })];
+      }
+    }
+  }
+
   // Disappear / appear
   const dis = takeVerb(pred, ['disappear']);
   if (dis && (onlyAdverbs(dis.rest) || /^(?:after|when|once|on|by|in|within|automatically)\b/.test(dis.rest))) {
@@ -1237,7 +1487,9 @@ function parseShould(clause, env) {
     const withError = /^with (?:a |an |the )?(.+)$/.exec(outcome.rest || '');
     const success = (outcome.cls === 'succeed') !== neg;
     const out = [exp('outcome', { op: success ? 'success' : 'failure', about: subjIsPage ? undefined : subj })];
-    if (withError && splitKind(withError[1])) out.push(exp('exists', { op: 'present', target: makeTarget(stripTrailing(withError[1])) }));
+    const reason = withError ? /^(?:error |failure )?(?:message|text|reason|error|code)(?: saying| of| that says)? (.+)$/.exec(withError[1]) : null;
+    if (reason && !success) out.push(exp('exists', { op: 'present', target: makeTarget('error'), text: restoreQuotes(stripTrailingForValue(reason[1]), env.quotes), inResponse: HEARD.wire || undefined }));
+    else if (withError && splitKind(withError[1])) out.push(exp('exists', { op: 'present', target: makeTarget(stripTrailing(withError[1])) }));
     return out;
   }
 
@@ -1308,8 +1560,8 @@ function parseElliptical(clauseIn, env) {
   if (onPage) return [exp('url', { op: 'on', value: onPage[1] })];
 
   // "2 items in the cart"
-  const cnt = new RegExp(`^(\\d+) (?!${UNIT}\\b)([a-z].*)$`).exec(c);
-  if (cnt) return [exp('count', { target: makeTarget(cnt[2]), op: 'eq', value: Number(cnt[1]), literal: `${cnt[1]} ${cnt[2]}` })];
+  const cnt = takeCount(c);
+  if (cnt) return [exp('count', { target: makeTarget(cnt.noun), op: cnt.op, value: cnt.value, literal: cnt.bound ? undefined : `${cnt.value} ${cnt.noun}` })];
 
   // "cart count 2", "total 300 rupees", "total = 300"
   const tv = new RegExp(`^(.+?) (?:=|==|equals?|as|to|at)? ?(${NUM})(?: ?(${UNIT}))?$`).exec(c);
@@ -1368,21 +1620,32 @@ function parseClause(clauseIn, env) {
 // ---------------------------------------------------------------------------
 
 const COND_KW = '(?:when|whenever|once|after|as soon as|if|upon|on|while|every time|each time|the moment|by)';
-const COND_START = new RegExp(`^(${COND_KW}) (?:(?:i|we|you|the user|user|someone) )?(?:(?:have|has|had) )?((?:${ACTION_VERBS.join('|')})(?:ed|d|ing|s|es|ping|ting|ging)?)\\b`);
+const COND_START = new RegExp(`^(${COND_KW}) ((?:i|we|you|the user|user|someone) )?(?:(?:have|has|had) )?((?:${ACTION_VERBS.join('|')})(?:ed|d|ing|s|es|ping|ting|ging)?)\\b`);
+
+/**
+ * Does this read as a condition? "On clicking pay" and "after I click pay" do. "On type query"
+ * and "by order id" are a preposition and a noun: with those words an action is a gerund.
+ */
+function plausibleCond(keyword, subject, verbForm) {
+  if (/^(?:on|upon|by)$/.test(keyword)) return /ing$/.test(verbForm);
+  if (/^(?:after|while)$/.test(keyword)) return Boolean(subject) || /(?:ing|ed)$/.test(verbForm);
+  return true;
+}
 
 /**
  * Split "when I click pay, it should show an error" into the condition and the main clause.
  * Returns { cond: { keyword, tense, phrase } | null, main }.
  */
 function extractCondition(sentence) {
-  const m = COND_START.exec(sentence);
+  let m = COND_START.exec(sentence);
+  if (m && !plausibleCond(m[1], m[2], m[3])) m = null;
   if (!m) {
     // Trailing form: "it should show an error when I click pay"
     // Free-text values ("it should say click here when ready") must not be cut in half.
-    const tail = new RegExp(`^(.*\\bshould\\b.*?),? (${COND_KW}) (?:(?:i|we|you|the user|user) )?(?:(?:have|has|had) )?((?:${ACTION_VERBS.join('|')})(?:ed|d|ing|s)?)\\b (.+)$`).exec(sentence);
-    const place = tail && /^(?:on|at|in)$/.test(tail[2]) && /^(?:page|screen|view|form|section|tab|panel|field|button|link|modal|dialog|menu|box|bar|area|window)\b/.test(tail[4]);
-    if (tail && !place && !/\bshould (?:not )?(?:say|read|state|mention|print|tell)\b/.test(tail[1])) {
-      return { cond: buildCond(tail[2], tail[3], tail[4]), main: tail[1].trim() };
+    const tail = new RegExp(`^(.*\\bshould\\b.*?),? (${COND_KW}) ((?:i|we|you|the user|user) )?(?:(?:have|has|had) )?((?:${ACTION_VERBS.join('|')})(?:ed|d|ing|s)?)\\b (.+)$`).exec(sentence);
+    const place = tail && /^(?:on|at|in)$/.test(tail[2]) && /^(?:page|screen|view|form|section|tab|panel|field|button|link|modal|dialog|menu|box|bar|area|window)\b/.test(tail[5]);
+    if (tail && !place && plausibleCond(tail[2], tail[3], tail[4]) && !/\bshould (?:not )?(?:say|read|state|mention|print|tell)\b/.test(tail[1])) {
+      return { cond: buildCond(tail[2], tail[4], tail[5]), main: tail[1].trim() };
     }
     return { cond: null, main: sentence };
   }
@@ -1401,7 +1664,7 @@ function extractCondition(sentence) {
   const condRest = afterVerb.slice(0, boundary).trim();
   const main = afterVerb.slice(boundary).replace(/^[,\s]+(?:then\s+)?/, '').replace(/^(?:then|and) /, '').trim();
   if (!main) return { cond: null, main: sentence };
-  return { cond: buildCond(m[1], m[2], condRest), main };
+  return { cond: buildCond(m[1], m[3], condRest), main };
 }
 
 function buildCond(keyword, verbForm, rest) {
@@ -1427,9 +1690,13 @@ const QUOTING_BEFORE_NOT = /\b(?:saying|says?|said|reading|reads?|stating|states
 
 function splitNotTail(sentence) {
   let m = NOT_TAIL.exec(sentence) || COMMA_NOT_TAIL.exec(sentence);
+  // "Should return not found", "should be not modified": the name of a status.
+  if (!m && /\b(?:return|returns|get|gets|receive|respond with|reply with|give|be|as|with|back) (?:a |an |the )?(?:method )?not (?:found|modified|acceptable|implemented|allowed)\b/.test(sentence)) return null;
+  if (!m && / not (?:found|modified|acceptable|implemented|allowed|available|supported|authorized|authorised|permitted|valid|set|defined)$/.test(stripTrailing(sentence))) return null;
   if (!m) {
     const b = BARE_NOT_TAIL.exec(sentence);
-    if (b && !VERBAL_BEFORE_NOT.test(b[1]) && !QUOTING_BEFORE_NOT.test(b[1]) && b[2].split(' ').length <= 4 && !hasModal(b[2])) m = b;
+    const quoting = b && /\b(?:saying|says?|said|reading|reads?|stating|states?|that says|which says|telling me|with the (?:text|message|words?))\b[^,]*$/.test(b[1]);
+    if (b && !quoting && !VERBAL_BEFORE_NOT.test(b[1]) && !QUOTING_BEFORE_NOT.test(b[1]) && b[2].split(' ').length <= 4 && !hasModal(b[2])) m = b;
   }
   if (!m || !m[1].trim() || !m[2].trim()) return null;
   if (hasModal(m[2])) return null;
@@ -1530,9 +1797,11 @@ function dropTrailingObservation(sentence, env) {
 }
 
 // Words a spoken sentence is rounded off with: "... right", "... okay", "... for sure".
-const TAG_END = /[, ]+(?:right|okay|ok|for sure|yeah|yes|yep|yup|correct|i think|i guess|i believe|i suppose|i mean|i would say|i reckon|you know|you see|is it not|na|no|please|thanks|thank you|man|bro|guys|yaar|boss|or something|and all|and stuff|hopefully|obviously|of course|as such|at this point|at this moment|at the moment|at this stage|as of now|by the way|in my opinion|to be honest|honestly|basically|actually|definitely|surely|certainly|only)$/;
+const TAG_END = /[, ]+(?:as well|right|okay|ok|for sure|yeah|yes|yep|yup|correct|i think|i guess|i believe|i suppose|i mean|i would say|i reckon|you know|you see|is it not|na|no|please|thanks|thank you|man|bro|guys|yaar|boss|or something|and all|and stuff|hopefully|obviously|of course|as such|at this point|at this moment|at the moment|at this stage|as of now|by the way|in my opinion|to be honest|honestly|basically|actually|definitely|surely|certainly|only)$/;
 // ... unless the word is the thing itself: "should say ok", "should be right", "swipe right", "read only".
 const TAG_IS_CONTENT = /(?:^|\s)(?:say|says|said|read|reads|show|shows|display|displays|be|is|are|was|were|become|see|called|named|labelled|labeled|titled|press|click|tap|select|choose|hit|the|a|an|and|or|not|should|must|equal|equals|contain|contains|have|has|mention|state|print)$/;
+// "It should return ok", "it should come back okay": there the word is the answer.
+const OK_IS_CONTENT = /(?:^|\s)(?:return|returns|respond|responds|respond with|reply|replies|reply with|answer|answers|come back|comes back|came back|give|gives|as|with|status)$/;
 const RIGHT_IS_CONTENT = /(?:^|\s)(?:to|swipe|turn|align|aligned|move|go|scroll|slide|top|bottom|upper|lower|far|all)$/;
 const ONLY_IS_CONTENT = /(?:^|\s)(?:read|view|admin|admins|member|members|staff|invite|text|numbers|digits|letters|adults|display)$/;
 
@@ -1545,6 +1814,7 @@ function dropTags(sentence) {
     const tag = m[0].replace(/^[, ]+/, '');
     if (!before || before.split(' ').length < 2 || TAG_IS_CONTENT.test(before)) break;
     if (tag === 'right' && RIGHT_IS_CONTENT.test(before)) break;
+    if (/^(?:ok|okay|yes|no|correct)$/.test(tag) && OK_IS_CONTENT.test(before)) break;
     if (tag === 'only' && ONLY_IS_CONTENT.test(before)) break;
     s = before;
   }
@@ -1717,7 +1987,10 @@ export function describeExpectation(e) {
       if (e.op === 'changed') return e.reload ? 'the page reloads' : 'navigates to another page';
       return `URL ${e.negated ? 'does not ' : ''}${{ contains: 'contains', equals: 'is', endsWith: 'ends with', startsWith: 'starts with' }[e.op]} "${e.value}"`;
     case 'title': return `page title ${e.negated ? 'does not ' : ''}${e.op === 'equals' ? 'is' : 'contains'} "${e.value}"`;
-    case 'console': return e.op === 'none' ? `no console ${e.level}s` : `a console ${e.level} is logged`;
+    case 'console':
+      if (e.op === 'says' || e.op === 'notSays') return `the log ${e.op === 'says' ? 'says' : 'does not say'} "${truncate(e.text, 60)}"`;
+      return e.op === 'none' ? `no console ${e.level}s` : `a console ${e.level} is logged`;
+    case 'format': return `${targetLabel(e.target)} is ${e.negated ? 'not ' : ''}${{ __proto__: null, number: 'a number', integer: 'a whole number', string: 'a string', boolean: 'true or false', array: 'a list', object: 'an object', date: 'a date', uuid: 'a UUID', email: 'an email address', url: 'a URL' }[e.format] || e.format}`;
     case 'network': {
       const what = e.target ? `"${e.target.phrase}" request` : 'request';
       const m = e.method ? `${e.method} ` : '';
@@ -1780,7 +2053,13 @@ function properNouns(original) {
  * @param {string} raw            what was said (or typed)
  * @returns {{ raw, normalized, lang, expectations: object[] }}
  */
-export function parseUtterance(raw) {
+export function parseUtterance(raw, heard) {
+  const before = HEARD;
+  HEARD = { wire: Boolean(heard && heard.wire), wireOnly: Boolean(heard && heard.wireOnly), peers: new Set(heard && heard.peers ? heard.peers : []) };
+  try { return parseHeard(raw); } finally { HEARD = before; }
+}
+
+function parseHeard(raw) {
   const original = squash(raw);
   if (!original) return { raw: original, normalized: '', lang: 'en', expectations: [] };
 
@@ -1818,6 +2097,14 @@ export function parseUtterance(raw) {
   const kept = real.length ? real.concat(expectations.filter((e) => e.kind === 'note' && e.why && /vague|colours/.test(e.why))) : expectations.slice(0, 1);
 
   for (const e of kept) requote(e, quotes);
+  // In Hindi the verb comes last, so "order status placed hona chahiye" does not say where the
+  // name ends and the value begins. The page decides (see evalExists).
+  if (lang === 'hinglish') {
+    for (const e of kept) {
+      const t = e.target;
+      if (e.kind === 'exists' && e.op === 'present' && t && !t.kindOf && !t.article && !t.typeHint && !t.deictic && !e.text && (t.allTokens || t.tokens || []).length >= 2) e.orValue = true;
+    }
+  }
   kept.forEach((e, i) => {
     e.index = i;
     if (e.kind === 'note') {

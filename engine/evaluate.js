@@ -18,8 +18,15 @@ import {
   norm, squash, truncate, wordsToNumbers, extractNumbers, soleNumber, formatNumber, numbersEqual, tokenize, stem,
   wordSimilarity, editDistance, relTime, joinList, capitalize
 } from './text.js';
-import { STATE_WORDS, KIND_NOUN, COMPOUNDS, areSynonyms, lookupState, TARGET_STOPWORDS } from './lexicon.js';
+import { STATE_WORDS, STATE_OPPOSITE, KIND_NOUN, COMPOUNDS, areSynonyms, lookupState, TARGET_STOPWORDS } from './lexicon.js';
 import { describeExpectation, makeTarget } from './parse.js';
+import { SERVICE_NAMES } from './services.js';
+import {
+  wireOf, wireLabel, wireOutcome, scopeRequests, deepText, textBeforeResolving, maskedVerdict, objectSays, stateOnWire, emptinessOnWire,
+  outcomeOnWire, beforeOnWire, evalFormat, evalLogText, wireActivity, kindOnWire, totalBeside, sentOnWire
+} from './evaluate-wire.js';
+
+const UI_TYPE = /^(?:button|link|checkbox|radio|combobox|switch|tab|img|heading|slider)$/;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -31,8 +38,11 @@ const verdict = (status, expected, seen, extra = {}) => ({ status, expected, see
 export function canon(s) {
   let out = wordsToNumbers(norm(s));
   for (const [rx, to] of COMPOUNDS) out = out.replace(rx, to);
-  // "10% off" on the page is "10 percent off" when spoken.
+  // "10% off" on the page is "10 percent off" when spoken; "₹1,499" is "1499 rupees".
   out = out.replace(/(\d)\s*%/g, '$1 percent ');
+  out = out.replace(/(\d),(?=\d{2,3}(?:\D|$))/g, '$1');
+  out = out.replace(/(?:₹|\brs\.?|\binr)\s?(\d+(?:\.\d+)?)/g, '$1 rupees ').replace(/\$\s?(\d+(?:\.\d+)?)/g, '$1 dollars ')
+    .replace(/€\s?(\d+(?:\.\d+)?)/g, '$1 euros ').replace(/£\s?(\d+(?:\.\d+)?)/g, '$1 pounds ');
   // "1–5 of 12" on the page is "1 to 5 of 12" when spoken. A plain hyphen is a range only between
   // two short numbers that rise ("1-5"), not inside a date or a phone number.
   out = out.replace(/(\d)\s*[\u2012-\u2015]\s*(?=\d)/g, '$1 to ');
@@ -150,6 +160,7 @@ const STR_OP = { __proto__: null, equals: 'says', contains: 'contains', notConta
 
 function evidenceOf(d) {
   if (!d) return undefined;
+  if (d.wire) return { eid: d.eid, label: labelOf(d), path: d.name, text: truncate(shownText(d), 120), wire: d.wire, tag: d.tag, to: d.to };
   return {
     eid: d.eid, label: labelOf(d), name: nameOf(d), sel: d.sel, loc: d.loc, role: d.role, tag: d.tag,
     testid: d.testid, id: d.id, cls: d.cls, text: truncate(shownText(d), 200), ctx: d.ctx, kinds: d.kinds
@@ -188,8 +199,14 @@ function prepare(world, frame) {
   const pointer = find(frame.pointerEid, frame.pointerDesc);
   const last = find(frame.lastEid, frame.trigger ? frame.trigger.el : null);
   const opt = { aliasOf: frame.aliasOf, pointer, last, recent };
-  return { world, frame, all, now, win, recent, scene: makeScene(now, opt), sceneAll: makeScene(all, opt) };
+  const S = { world, frame, all, now, win, recent, scene: makeScene(now, opt), sceneAll: makeScene(all, opt) };
+  // What a recorded service contributes: the request this is about, the calls it set off.
+  S.wire = wireOf(S);
+  return S;
 }
+
+/** Where things are, in words: a page for an app, a response for a service. */
+const place = (S) => (S.world.wireOnly ? 'in the response' : 'on the page');
 
 /** Resolve against what is visible; fall back to elements that exist but are hidden. */
 function resolveTarget(target, S, want) {
@@ -229,7 +246,9 @@ function notFound(e, S, r) {
   } else if (r.via === 'ordinal-out-of-range') {
     seen = `Only ${r.groupSize} ${targetWords(e.target)} found, so there is no #${e.target.ordinal}.`;
   } else {
-    seen = `Nothing on the page matched ${targetWords(e.target)}.${near.length ? ` Closest: ${joinList(near, 'or')}.` : ''}`;
+    seen = S.wire && S.wire.waiting ? 'The response had not arrived yet.'
+      : S.world.wireOnly && !S.wire.x && !S.now.length ? 'No request has been sent to the service yet, so there is nothing to check this against.'
+        : `Nothing ${place(S)} matched ${targetWords(e.target)}.${near.length ? ` Closest: ${joinList(near, 'or')}.` : ''}`;
   }
   const src = sourceHint(e.target, S);
   const expected = e.understood || describeExpectation(e);
@@ -237,8 +256,12 @@ function notFound(e, S, r) {
     // Not finding it is only 'could not verify' when EXPECT has no idea what was meant. If the element
     // was on screen earlier, or the source defines it, then its absence is what was seen.
     const known = knownEarlier(e.target, S);
-    if (known) {
+    // (On the wire each response has its own fields; one that is not in this response is simply not there.)
+    if (known && !known.wire) {
       return verdict('mismatch', expected, `${capitalize(labelOf(known))} is not on the page`, { assertion: { type: 'visible', el: known }, source: src || undefined });
+    }
+    if (known && known.wire && S.wire && S.wire.x) {
+      return verdict('mismatch', expected, `The response to ${wireLabel(S.wire.x)} has no ${targetWords(e.target)}`, { assertion: { type: 'field', path: known.name, present: true }, requests: [S.wire.x] });
     }
     if (src) {
       return verdict('mismatch', expected, `Nothing matching ${targetWords(e.target)} is on the page. The source defines it (${src.what} at ${src.where}), but it was not rendered.`, { source: src });
@@ -261,6 +284,15 @@ function peersDisagree(e, S, r, judge, first) {
   if (!peers.length) return null;
   const all = [{ d: r.el, v: first }, ...peers.map((d) => ({ d, v: judge(d) }))];
   if (new Set(all.map((x) => x.v.status)).size <= 1) return null;
+  // Two messages sent to Slack are two things that happened, not two candidates for one thing:
+  // "the message should say X" holds if one of them says it; "should not say X" if none does.
+  if (all.every((x) => x.d.wire && x.d.wire.dir !== 'in')) {
+    const negative = /^(?:ne|notContains)$/.test(e.op) || Boolean(e.not) || Boolean(e.negated) || Boolean(e._flipped);
+    const hit = all.find((x) => x.v.status === (e._flipped ? 'match' : negative ? 'mismatch' : 'match'));
+    const v = hit ? hit.v : first;
+    v.notes = [...(v.notes || []), `${all.length} of these were sent; ${hit ? 'this is the one that decides it' : 'none of them says it'}`];
+    return v;
+  }
   const shown = [...new Set(all.map((x) => `"${truncate(shownText(x.d) || nameOf(x.d), 30)}"`))];
   return verdict('unverified', first.expected.replace(/^"[^"]*"/, capitalize(targetWords(e.target))),
     `${all.length} elements answer to ${targetWords(e.target)} and they are not all the same: ${shown.slice(0, 4).join(', ')}${shown.length > 4 ? ', …' : ''}. Point at the one you mean while you speak, or say which: "the first one", or whose it is.`,
@@ -317,6 +349,13 @@ function pickNumber(text, e) {
 
 function evalTextOn(e, S, r, d) {
   const lbl = labelOf(d);
+  const hidden = maskedVerdict(e, S, d, K);
+  if (hidden) return hidden;
+  // Asked of a whole object or list on the wire, a number is not something to guess at.
+  if (e.valueType === 'number' && d.wire && (d.jt === 'object' || d.jt === 'array') && soleNumber(shownText(d)) === null) {
+    const kid = S.scene.childrenOf(d).find((c) => soleNumber(shownText(c)) !== null);
+    return verdict('unverified', `${lbl} ${numberPhrase(e)}`, `${capitalize(lbl)} is ${d.jt === 'array' ? 'a list' : 'an object'}, not a number. Say which value you mean${kid ? `, for example ${labelOf(kid)}` : ''}.`, { reason: 'not-a-number', element: evidenceOf(d) });
+  }
   if (e.valueType === 'number') {
     let valueEl = d;
     let actual = null;
@@ -343,8 +382,20 @@ function evalTextOn(e, S, r, d) {
         element: evidenceOf(d), assertion: { type: 'text', el: d, mode: 'number', op: e.op, value: e.value, value2: e.value2 }
       });
     }
-    const ok = compareNumber(actual, e);
+    let ok = compareNumber(actual, e);
     const shownValue = shownText(valueEl);
+    // A payment provider is sent 30000 for ₹300.00. Said with a currency, or matching only as
+    // whole units, the amount that was said is in whole units.
+    if (valueEl.minor && Number.isFinite(actual)) {
+      const whole = actual / 100;
+      const inWhole = compareNumber(whole, e);
+      if (e.unit && e.unit !== '%' ? true : (!ok && inWhole && e.op === 'eq')) {
+        return verdict(inWhole ? 'match' : 'mismatch', expected, `${lbl} is ${formatNumber(actual)}, which is ${fmtValue(whole, e.unit)} (the amount is sent in the smallest unit of the currency)`, {
+          element: evidenceOf(valueEl), actual: whole,
+          assertion: { type: 'text', el: valueEl, mode: 'number', op: e.op, value: e.value * 100, value2: e.value2 !== undefined ? e.value2 * 100 : undefined }
+        });
+      }
+    }
     const seen = via === 'label'
       ? `${lbl} shows ${formatNumber(actual)} ("${truncate(shownValue, 60)}")`
       : `${lbl} shows ${/^[\s\d.,-]+$/.test(shownValue) ? formatNumber(actual) : `"${truncate(shownValue, 60)}"`}`;
@@ -354,7 +405,8 @@ function evalTextOn(e, S, r, d) {
     });
   }
 
-  let shown = shownText(d);
+  // An object or a list on the wire shows what it holds; all of it counts.
+  let shown = d.wire ? deepText(d, S) : shownText(d);
   const op = e.op;
   // "Should not say X" is true exactly when "should say X" is not, so both are worked out the
   // same way and the answer turned round at the end. (No allowance for mis-hearing, though:
@@ -384,10 +436,19 @@ function evalTextOn(e, S, r, d) {
     ok = compareString(String(d.value), pos, e.value, exact).ok;
   }
   // "the first item should be masala chai": a card says more than its title.
-  if (!ok && pos === 'equals' && !isInteractive(d) && !/^(?:heading)$/.test(d.role || '') && shown.length > String(e.value).length * 1.6) {
+  if (!ok && pos === 'equals' && !isInteractive(d) && !/^(?:heading)$/.test(d.role || '') && shown.length > String(e.value).length * 1.6 && !(d.wire && d.jt !== 'object' && d.jt !== 'array')) {
     let c = compareString(shown, 'contains', e.value, exact);
     if (!c.ok && shorter) c = compareString(shown, 'contains', shorter, exact);
     if (c.ok) { ok = true; fuzzy = c.fuzzy; mode = 'contains'; }
+  }
+  // "The order should be delivered", "the user should be an admin": said of an object, it is
+  // about one of its fields.
+  const about = !ok && pos === 'equals' ? (objectSays(d, e.value, S, K) || (shorter ? objectSays(d, shorter, S, K) : null)) : null;
+  if (about) {
+    const good = about.ok !== negative;
+    return verdict(good ? 'match' : 'mismatch', `${lbl} ${negative ? 'is not' : 'is'} ${truncate(String(e.value), 60)}`, capitalize(about.seen), {
+      element: evidenceOf(about.el), assertion: { type: 'text', el: about.el, mode: good === about.ok ? 'equals' : 'ne', value: shownText(about.el) }
+    });
   }
   const expected = `${lbl} ${STR_OP[op] || 'says'} "${truncate(e.value, 80)}"`;
 
@@ -411,6 +472,8 @@ function evalTextOn(e, S, r, d) {
   }
 
   let seen = shown ? `${lbl} says "${truncate(shown, 100)}"` : `${lbl} is empty`;
+  if (d.wire && d.jt === 'null') seen = `${lbl} is null`;
+  else if (d.wire && (d.jt === 'number' || d.jt === 'boolean')) seen = `${lbl} is ${shown}`;
   const notes = [];
   if (fuzzy) notes.push('matched allowing for a mis-heard word');
 
@@ -429,6 +492,7 @@ function evalTextOn(e, S, r, d) {
     element: evidenceOf(d),
     assertion: { type: 'text', el: d, mode, value: e.value, field: isFormControl(d), select: d.tag === 'select' || undefined }
   });
+  if (d.wire && d.failed) notes.push(`it was not delivered: ${d.wire.peer || 'the service'} answered ${d.failed}`);
   if (notes.length) out.notes = notes;
   return out;
 }
@@ -537,10 +601,15 @@ function evalMeasure(e, S, noun) {
   let shown = null;
   for (const d of S.now) {
     const n = soleNumber(shownText(d));
-    if (n === null) continue;
+    if (n === null || (d.wire && (d.jt === 'object' || d.jt === 'array'))) continue;
     const { score, base } = scoreElement(nounTarget, d, S.scene, 'number');
     if (base < NAME_FLOOR || score < ACCEPT) continue;
     if (!shown || score > shown.score) shown = { d, score, value: n };
+  }
+  // In a response the figure often sits beside the list: { "users": [...], "total": 5 }.
+  if (!shown && S.wire) {
+    const beside = totalBeside(nounTarget, S, resolveGroup);
+    if (beside) shown = { d: beside, score: 1, value: soleNumber(shownText(beside)) };
   }
   if (shown) {
     readings.push({ value: shown.value, seen: `${labelOf(shown.d)} shows ${formatNumber(shown.value)}`, element: shown.d, assertion: { type: 'text', el: shown.d, mode: 'number', op: e.op, value: e.value, value2: e.value2 } });
@@ -576,12 +645,15 @@ function evalMeasure(e, S, noun) {
 /** "the toast should say ...": a target named only by what kind of thing it is. */
 function resolveKind(target, S) {
   const entries = [...S.win.values()].filter((w) => w.visibleAtEnd || w.appearedAt !== null);
-  const found = findKind(target, entries, S.sceneAll);
+  const found = findKind(target, entries, S.sceneAll, undefined, { undelivered: true });
   const hit = found.find((f) => f.visibleAtEnd) || found[0];
   return hit ? { el: hit.desc, score: 1, ambiguous: [], near: [], heard: new Map(), via: 'kind', transient: !hit.visibleAtEnd } : null;
 }
 
 function evalText(e, S) {
+  // What is said of a service that is not about an element at all: its status, the response as a whole.
+  const early = textBeforeResolving(e, S, K);
+  if (early) return early.redo ? evalText(early.redo, S) : early;
   // "Should not say X" is the opposite of "should say X", worked out in exactly the same way -
   // including which of several elements is taken to be the one that was meant. (Not for "all the
   // buttons" or "name and email": there, not-all is not none.)
@@ -841,6 +913,9 @@ function evalStateOn(e, S, d) {
   const lbl = labelOf(d);
   const word = STATE_WORDS[e.op] || e.op;
   const expected = `${lbl} is ${word}`;
+  // On the wire a state is a field: a flag, or a status that says the word.
+  const onWire = stateOnWire(e, S, d, K);
+  if (onWire) return onWire;
   // A status label is read as words; a control is read by the state it is in.
   const asText = stateAsText(e, S, d);
   if (asText) return asText;
@@ -909,6 +984,7 @@ function evalState(e, S) {
   const r = resolveTarget(e.target, S, want);
   if (!r.el) return notFound(e, S, r);
   if (e.target.quant === 'all' && r.group && r.group.length > 1) return evalAll(e, S, r, (d) => evalStateOn(e, S, d));
+  if ((e.op === 'empty' || e.op === 'filled') && r.el.wire) return withNotes(emptinessOnWire(e, S, r.el, K), r);
   if ((e.op === 'empty' || e.op === 'filled') && !isFormControl(r.el)) return evalEmptiness(e, S, r);
   const first = evalStateOn(e, S, r.el);
   const unclear = peersDisagree(e, S, r, (d) => evalStateOn(e, S, d), first);
@@ -1045,7 +1121,7 @@ function evalExistsText(e, S) {
   if (!hit && e.textAlt && !e.quoted && adverbTail(String(e.text), String(e.textAlt))) hit = findText(e.textAlt, S, false);
   const expected = e.op === 'absent' ? `The text "${truncate(e.text, 80)}" is not shown` : `The text "${truncate(e.text, 80)}" is shown`;
   if (e.op === 'absent') {
-    if (!hit) return verdict('match', expected, 'It is not on the page', { assertion: { type: 'textGone', text: e.text } });
+    if (!hit) return verdict('match', expected, `It is not ${place(S)}`, { assertion: { type: 'textGone', text: e.text } });
     return verdict('mismatch', expected, `${labelOf(hit.w.desc)} says "${messageText(hit.w.desc)}"${hit.w.appearedAt !== null ? ` (${when(S, hit.w.appearedAt)})` : ''}`, {
       element: evidenceOf(hit.w.desc), assertion: { type: 'textGone', text: e.text }
     });
@@ -1061,7 +1137,14 @@ function evalExistsText(e, S) {
     if (notes.length) out.notes = notes;
     return out;
   }
-  return verdict('mismatch', expected, `That text is not on the page${describeNew(S)}`, { assertion: { type: 'textShown', text: e.text } });
+  // For a service, what the response does say is the most useful thing to report.
+  if (S.world.wireOnly && S.wire.root) {
+    const says = shownText(S.wire.root);
+    return verdict('mismatch', expected, `The response does not say that. It ${says ? `says "${truncate(says, 140)}"` : 'is empty'}${describeNew(S)}`, {
+      element: evidenceOf(S.wire.root), requests: S.wire.x ? [S.wire.x] : undefined, assertion: { type: 'textShown', text: e.text }
+    });
+  }
+  return verdict('mismatch', expected, `That text is not ${place(S)}${describeNew(S)}`, { assertion: { type: 'textShown', text: e.text } });
 }
 
 /** Messages that newly appeared, for "what happened instead". */
@@ -1091,6 +1174,9 @@ const OPPOSITE_KIND = { __proto__: null, error: 'success', success: 'error' };
 
 function evalExistsKind(e, S) {
   const t = e.target;
+  // Messages a service sent and errors that came back are judged by what was delivered.
+  const sentOrBack = kindOnWire(e, S, K);
+  if (sentOrBack) return sentOrBack;
   const noun = KIND_NOUN[t.kindOf] || `a ${t.kindOf}`;
   const about = t.scope ? ` for "${t.scope}"` : (t.kindRest ? ` about "${t.kindRest}"` : '');
   const entries = [...S.win.values()].filter((w) => w.visibleAtEnd || w.appearedAt !== null);
@@ -1112,6 +1198,14 @@ function evalExistsKind(e, S) {
     // What happened instead is the most useful thing a bug report can say.
     let seen = `No ${noun.replace(/^an? /, '')}${saying} appeared`;
     let insteadEl;
+    // One was sent, but somewhere else.
+    if (t.dest) {
+      const elsewhere = findKind({ ...t, dest: undefined, destRest: undefined }, entries, S.sceneAll, e.text ? (d) => compareString(shownText(d), 'contains', e.text, e.quoted).ok : undefined).find((f) => f.desc.wire && f.desc.to);
+      if (elsewhere) {
+        insteadEl = elsewhere.desc;
+        seen = `${capitalize(labelOf(elsewhere.desc))} went to "${elsewhere.desc.to}", not to ${t.dest.join(' ')}: "${messageText(elsewhere.desc)}"`;
+      }
+    }
     const opp = OPPOSITE_KIND[t.kindOf];
     if (opp) {
       const other = findKind({ kindOf: opp }, entries.filter((w) => w.appearedAt !== null), S.sceneAll)[0];
@@ -1213,9 +1307,15 @@ function evalExists(e, S) {
   if (!e.target) return evalExistsText(e, S);
   const t = e.target;
   // "the checkout page should open" is about where you are.
-  if (t.typeHint === 'page' && t.tokens.length) {
+  if (t.typeHint === 'page' && t.tokens.length && !S.world.wireOnly) {
     return evalUrl({ kind: 'url', op: 'on', value: t.tokens.filter((x) => !/^(?:page|screen|view)$/.test(x)).join(' ') || t.phrase, negated: e.op !== 'present' || undefined }, S);
   }
+  // A service has no buttons, tabs or headings to look at.
+  if (S.world.wireOnly && UI_TYPE.test(t.typeHint || '') && t.typeWord !== 'header' && !resolve(t, S.sceneAll, {}).el) {
+    return verdict('unverified', e.understood || describeExpectation(e), `This is a recording of a service, which has no ${t.typeWord || 'page'} to look at. Say what the response should be instead.`, { reason: 'no-page' });
+  }
+  // "An email should be sent": among what went out, not among what came back.
+  if (e.sentOut && S.wire) return sentOnWire(e, S, K);
   if (t.kindOf) {
     // "You have 3 unread notifications" is a line of text before it is "a notification about ...".
     if (!t.article && !e.text && t.kindRest && t.phrase.split(' ').length >= 3) {
@@ -1303,6 +1403,24 @@ function evalExists(e, S) {
     }
     // "I should see order placed": maybe they meant the words.
     if (asWords) return shownAsWords(asWords);
+    // "Order status placed hona chahiye": if nothing goes by the whole phrase, the first words
+    // may name a thing and the rest say what it should be.
+    if (e.orValue) {
+      const parts = String(e.full || phrase).split(' ').filter(Boolean);
+      const readings = [];
+      for (let k = parts.length - 1; k >= 1; k--) {
+        const subject = parts.slice(0, k).join(' ');
+        const st = makeTarget(subject);
+        if (!(st.tokens && st.tokens.length) || st.kindOf) continue;
+        const sr = resolveTarget(st, S, undefined);
+        if (!sr.el || !accountsFor(subject, sr.el, S)) continue;
+        const v = evalText({ kind: 'text', target: st, op: 'equals', value: parts.slice(k).join(' '), valueType: 'string' }, S);
+        v.notes = [...(v.notes || []), `read as: ${subject} should be ${parts.slice(k).join(' ')}`];
+        readings.push(v);
+      }
+      const reading = readings.find((v) => v.status === 'match') || readings.find((v) => v.status === 'mismatch') || readings[0];
+      if (reading) return reading;
+    }
     // Seen at some other time in this recording -> we know what it is, and it is not here now.
     const known = knownEarlier(t, S);
     const src = sourceHint(t, S);
@@ -1339,7 +1457,7 @@ function evalExists(e, S) {
   // Not visible. Do we know what it was?
   let before = knownEarlier(t, S);
   if (before && !fits(before)) before = null;
-  const out = verdict('match', before ? `${capitalize(labelOf(before))} ${e.op === 'gone' ? 'goes away' : 'is not shown'}` : expected, 'It is not on the page', {
+  const out = verdict('match', before ? `${capitalize(labelOf(before))} ${e.op === 'gone' ? 'goes away' : 'is not shown'}` : expected, `It is not ${place(S)}`, {
     assertion: before ? { type: 'hidden', el: before } : { type: 'textGone', text: t.phrase }
   });
   if (!before) out.notes = [`EXPECT never saw ${targetWords(t)} during this recording, so this only confirms it is not visible now`];
@@ -1394,7 +1512,8 @@ function evalCount(e, S) {
     }
   }
 
-  const g = resolveGroup(t, S.scene);
+  // "It should send 2 emails" counts what went out.
+  const g = resolveGroup(t, e.sentOut && S.wire ? makeScene(S.now.filter((d) => d.wire && d.wire.dir !== 'in'), {}) : S.scene);
   if (g.count === null) {
     // None now - but if they were on the page earlier, EXPECT knows what is being counted: zero of them.
     const earlier = countedEarlier(t, S);
@@ -1511,8 +1630,11 @@ function onPage(value, S) {
   return { ok: false, url: u, headings };
 }
 
+const NO_PAGE = 'This is a recording of a service, which has no page or address bar. Say what the response should be instead.';
+
 function evalUrl(e, S) {
   const { world, frame } = S;
+  if (world.wireOnly) return verdict('unverified', e.understood || describeExpectation(e), NO_PAGE, { reason: 'no-page' });
   const url = world.urlAt(frame.tEval);
   const u = splitUrl(url);
 
@@ -1566,6 +1688,7 @@ function evalUrl(e, S) {
 }
 
 function evalTitle(e, S) {
+  if (S.world.wireOnly) return verdict('unverified', e.understood || describeExpectation(e), NO_PAGE, { reason: 'no-page' });
   const title = S.world.titleAt(S.frame.tEval);
   let { ok } = compareString(title, e.op === 'equals' ? 'equals' : 'contains', e.value, e.quoted);
   let mode = e.op;
@@ -1591,7 +1714,8 @@ function evalTitle(e, S) {
 
 function evalConsole(e, S) {
   const logs = S.world.logsIn(S.world.t0 - 1, S.frame.tEval, e.level);
-  const noun = e.level === 'warning' ? 'console warning or error' : 'console error';
+  const where = S.world.wireOnly ? 'log' : 'console';
+  const noun = e.level === 'warning' ? `${where} warning or error` : `${where} error`;
   const lines = logs.slice(0, 3).map((l) => `"${truncate(l.text, 110)}"${l.t ? ` (${S.frame.trigger ? when(S, l.t) : relTime(l.t - S.world.t0) + ' into the recording'})` : ''}`);
   if (e.op === 'none') {
     return verdict(logs.length ? 'mismatch' : 'match', `No ${noun}s`, logs.length ? `${logs.length} ${noun}${logs.length > 1 ? 's' : ''}: ${lines.join('; ')}` : `No ${noun}s were logged`, {
@@ -1604,10 +1728,12 @@ function evalConsole(e, S) {
 }
 
 function reqLabel(n) {
+  if (n.dir) return wireLabel(n);
   return `${n.method || 'GET'} ${truncate(pathOf(n.url), 70)}`;
 }
 
 function reqOutcome(n) {
+  if (n.dir) return wireOutcome(n);
   if (n.error) return `failed (${truncate(n.error, 50)})`;
   if (n.pending) return 'had not finished';
   return `returned ${n.status}`;
@@ -1632,7 +1758,12 @@ function matchRequests(e, reqs) {
 
 function evalNetwork(e, S) {
   const { world, frame } = S;
-  const reqs = world.netIn(frame.tBase, frame.tEval);
+  let reqs = world.netIn(frame.tBase, frame.tEval);
+  // With a service in the recording, "the request" is the one the tester sent, and a name may
+  // be a service it calls ("the Slack call").
+  const scoped = scopeRequests(e, S, reqs, sim);
+  if (scoped && !(e.target && e.target.tokens && e.target.tokens.length)) reqs = scoped;
+  if (S.wire && S.wire.waiting && !reqs.length) return verdict('unverified', e.understood || describeExpectation(e), 'The response had not arrived yet.', { reason: 'pending' });
   const after = frame.trigger ? ` after ${frame.triggerLabel}` : '';
   const what = `${e.method ? e.method + ' ' : ''}${e.target ? `"${e.target.phrase}" ` : ''}request`;
 
@@ -1648,7 +1779,7 @@ function evalNetwork(e, S) {
     });
   }
 
-  let matches = matchRequests(e, reqs);
+  let matches = scoped && e.target && e.target.tokens && e.target.tokens.length ? (e.method ? scoped.filter((n) => (n.method || 'GET').toUpperCase() === e.method) : scoped) : matchRequests(e, reqs);
   if (!e.method && e.op === 'status' && matches.length > 1) {
     // "The orders request should return 201": of a POST and the GET that follows it, the one
     // the action was for - the one that changes something.
@@ -1656,6 +1787,12 @@ function evalNetwork(e, S) {
     if (writes.length) matches = writes;
   }
   const recipe = { type: 'network', mode: e.op, method: e.method, urlPart: e.target ? (e.target.path || e.target.tokens.join('-')) : (matches[0] ? pathOf(matches[0].url).split('?')[0] : undefined), value: e.value, negated: e.negated };
+  // "It should call Slack", said while recording a page: the page did not, but the backend may
+  // have, and a page recording cannot see that. No verdict either way.
+  if (!matches.length && !S.wire && e.target && !e.target.path && e.target.tokens.length && e.target.tokens.every((t) => SERVICE_NAMES.includes(t))) {
+    return verdict('unverified', `${capitalize(what)} ${e.op === 'notCalled' ? 'is not sent' : e.op === 'called' ? 'is sent' : statusPhrase(e)}`,
+      `The page itself sent no request to ${e.target.phrase}. If your backend makes that call, EXPECT sees it only when the backend sends it through the relay (point its base URL for ${e.target.phrase} at /__expect__/relay/…).`, { reason: 'not-observable' });
+  }
 
   if (e.op === 'notCalled') {
     return verdict(matches.length ? 'mismatch' : 'match', `${capitalize(what)} is not sent`, matches.length ? `${reqLabel(matches[0])} was sent (${when(S, matches[0].t) || 'during the recording'})` : `No such request was sent${after}`, {
@@ -1728,6 +1865,16 @@ function evalChange(e, S) {
 
   const afterD = rNow.el ? world.descAt(rNow.el.eid, frame.tEval) : null;
   let beforeD = world.descAt(d.eid, frame.tBase);
+  // On the wire "before" is the last answer that had this field, from the same endpoint if there is one.
+  if (d.wire) {
+    beforeD = beforeOnWire(afterD || d, S);
+    if (!afterD) {
+      return verdict('unverified', expected, `The response${S.wire && S.wire.x ? ` to ${wireLabel(S.wire.x)}` : ''} has no ${targetWords(e.target)} to compare with what it was before.`, { reason: 'no-baseline', element: evidenceOf(d) });
+    }
+    if (!beforeD) {
+      return verdict('unverified', expected, `${capitalize(lbl)} is ${truncate(shownText(afterD), 60) || 'empty'} now, and this is the first time it has been seen in this recording, so there is nothing to compare it with.`, { reason: 'no-baseline', element: evidenceOf(d) });
+    }
+  }
   if (!(beforeD && beforeD.vis) && rBase.el) {
     const same = !afterD || sameThing(afterD, rBase.el) || labelOf(afterD, { ctx: true }) === labelOf(rBase.el, { ctx: true });
     if (same) beforeD = rBase.el;
@@ -1814,7 +1961,8 @@ function evalActivity(e, S) {
   if (!S.frame.trigger) {
     return verdict('unverified', e.understood || describeExpectation(e), 'There was no action before this to compare against.', { reason: 'no-trigger' });
   }
-  const changes = pageChanges(S);
+  // For a service, what "happens" is what it does to others: the calls it makes.
+  const changes = S.world.wireOnly ? wireActivity(S) : pageChanges(S);
   const after = `after ${S.frame.triggerLabel}`;
   if (e.op === 'nothing') {
     return verdict(changes.length ? 'mismatch' : 'match', `Nothing changes ${after}`, changes.length ? `${capitalize(joinList(changes.slice(0, 3).map((c) => c.text)))}` : 'Nothing changed', {
@@ -1832,6 +1980,9 @@ function evalActivity(e, S) {
 
 function evalOutcome(e, S) {
   const { world, frame } = S;
+  // Said of a request to a service, the answer decides.
+  const onWire = outcomeOnWire(e, S, K);
+  if (onWire) return onWire;
   const fresh = [...S.win.values()].filter((w) => w.appearedAt !== null);
   const uiError = findKind({ kindOf: 'error' }, fresh, S.sceneAll)[0];
   const uiSuccess = findKind({ kindOf: 'success' }, fresh, S.sceneAll)[0];
@@ -1871,10 +2022,19 @@ function evalOutcome(e, S) {
 // Entry point
 // ---------------------------------------------------------------------------
 
+// What evaluate-wire.js borrows from here.
+const K = {
+  verdict, evidenceOf, compareString, compareNumber, numberPhrase, canon, saysWord, resolveTarget, notFound, withNotes, evalAll, peersDisagree,
+  findKind, when, sim, resolve, makeScene, targetWords,
+  opposite: STATE_OPPOSITE, evalNetwork: (e, S) => evalNetwork(e, S)
+};
+
 const EVALUATORS = {
   __proto__: null,
   text: evalText, state: evalState, exists: evalExists, count: evalCount, url: evalUrl, title: evalTitle,
-  console: evalConsole, network: evalNetwork, change: evalChange, activity: evalActivity, outcome: evalOutcome
+  console: (e, S) => (e.op === 'says' || e.op === 'notSays' ? evalLogText(e, S, K) : evalConsole(e, S)),
+  network: evalNetwork, change: evalChange, activity: evalActivity, outcome: evalOutcome,
+  format: (e, S) => evalFormat(e, S, K)
 };
 
 /**
@@ -1902,7 +2062,9 @@ export function evaluate(expectation, world, frame) {
     const failed = world.netIn(frame.tBase, frame.tEval).filter(failedRequest);
     const errors = world.logsIn(frame.tBase, frame.tEval, 'error');
     const related = {};
-    if (failed.length && expectation.kind !== 'network') related.requests = failed.slice(0, 4).map((n) => ({ method: n.method, url: pathOf(n.url), status: n.status, error: n.error, t: n.t, resBody: n.resBody ? truncate(String(n.resBody), 200) : undefined }));
+    const already = new Set((v.requests || []).map((n) => n.id).filter(Boolean));
+    const others = failed.filter((n) => !n.id || !already.has(n.id));
+    if (others.length && expectation.kind !== 'network') related.requests = others.slice(0, 4).map((n) => ({ method: n.method, url: n.dir === 'out' ? n.url : pathOf(n.url), status: n.status, error: n.error, t: n.t, resBody: n.resBody ? truncate(String(n.resBody), 200) : undefined, dir: n.dir, peer: n.peer, soft: n.soft }));
     if (errors.length && expectation.kind !== 'console') related.console = errors.slice(0, 4).map((l) => ({ text: truncate(l.text, 240), t: l.t, uncaught: l.uncaught, stack: l.stack ? truncate(l.stack, 400) : undefined, source: l.source, line: l.line }));
     if (related.requests || related.console) v.related = related;
   }

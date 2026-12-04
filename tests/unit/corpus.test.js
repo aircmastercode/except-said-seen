@@ -1,7 +1,9 @@
-// The corpus: thousands of ways of saying the same things, judged against recordings of four
-// apps EXPECT was not written for, plus the demo shop. See tests/corpus/.
+// The corpus: thousands of ways of saying the same things, judged against recordings of apps
+// EXPECT was not written for. Four web apps and the demo shop, recorded in a browser; and a
+// REST backend and a chat bot with a chat service and a payment provider behind it, recorded
+// on the wire with no browser at all. See tests/corpus/.
 //
-// A "wrong" verdict is one that is not true: a match where the page shows otherwise, a mismatch
+// A "wrong" verdict is one that is not true: a match where the app shows otherwise, a mismatch
 // where it shows exactly that, or any verdict where none can be given. Those are what make a
 // tool like this untrustworthy, so none are allowed.
 

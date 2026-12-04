@@ -811,7 +811,11 @@ test('spoken text is compared without regard to case, punctuation or spacing', (
   assert.equal(compareString('Add two items', 'equals', 'add 2 items').ok, true);
   assert.equal(compareString('Pay later', 'equals', 'pay').ok, false);
   assert.equal(compareString('Display settings', 'contains', 'pay').ok, false, '"pay" is not a word in "display"');
-  assert.equal(canon('  Total:   ₹1,499.00 '), 'total ₹1 499.00');
+  // A price is written "₹1,499.00" and said "1499 rupees": both come out the same.
+  assert.equal(canon('  Total:   ₹1,499.00 '), 'total 1499.00 rupees');
+  assert.equal(compareString('Total: ₹1,499', 'contains', 'total 1499 rupees').ok, true);
+  assert.equal(compareString('Order 1041 is preparing. Total ₹210.', 'contains', 'Total 210 rupees').ok, true);
+  assert.equal(compareString('Total: ₹1,499', 'contains', 'total 1500 rupees').ok, false);
 });
 
 test('a mis-heard word is tolerated in unquoted text, never in quoted text', () => {

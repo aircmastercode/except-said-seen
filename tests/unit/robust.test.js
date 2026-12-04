@@ -63,7 +63,8 @@ const ODD_INPUTS = [
 const STATUSES = new Set(['match', 'mismatch', 'unverified', 'note', 'pending']);
 
 /** A value that leaked out of the code ("undefined", "NaN", "[object Object]") rather than out of what was said. */
-const garbled = (text, said) => /\[object |\bundefined\b|\bNaN\b/.test(text) && !/undefined|nan|object/i.test(said);
+// (What a page or a log said is quoted, and may say "undefined" itself: that is evidence, not a leak.)
+const garbled = (text, said) => /\[object |\bundefined\b|\bNaN\b/.test(String(text).replace(/"[^"]*"/g, '""')) && !/undefined|nan|object/i.test(said);
 
 test('the parser never throws and always answers in the same shape', () => {
   const next = rng(20261204);

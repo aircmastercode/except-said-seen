@@ -15,3 +15,13 @@ export { buildSteps, describeAction, triggerPhrase } from './steps.js';
 export { labelOf, nameOf, humanize } from './describe.js';
 export { toMarkdown } from './report-md.js';
 export { toPlaywright } from './export-playwright.js';
+export { toApiTest, toCurl } from './export-api-test.js';
+export { describeCall, serviceOf, SERVICES } from './services.js';
+export { parseBody, maskSecrets, maskHeaders, softFailure, projectResponse, projectCall, projectObservation } from './wire.js';
+
+import { toPlaywright as browserTest } from './export-playwright.js';
+import { toApiTest as serviceTest } from './export-api-test.js';
+/** The test for a recording: a browser test for a page, a request test for a service. */
+export function toTest(analysis, opts) {
+  return analysis && analysis.surface === 'wire' ? serviceTest(analysis, opts) : browserTest(analysis, opts);
+}

@@ -28,7 +28,7 @@ const STATE_PHRASES = {
     'cleared away', 'out of view'],
   focused: ['focused', 'focussed', 'in focus'],
   empty: ['empty', 'blank', 'cleared', 'clear', 'reset', 'emptied', 'wiped'],
-  filled: ['filled', 'filled in', 'filled out', 'populated', 'prefilled', 'pre filled', 'pre populated', 'prepopulated', 'non empty'],
+  filled: ['filled', 'filled in', 'filled out', 'populated', 'prefilled', 'pre filled', 'pre populated', 'prepopulated', 'non empty', 'defined', 'non null', 'set'],
   required: ['required', 'mandatory', 'compulsory'],
   optional: ['optional'],
   readonly: ['read only', 'readonly', 'uneditable', 'non editable', 'not editable'],
@@ -168,7 +168,7 @@ export const TYPE_NOUNS = {
   label: 'text', text: 'text', caption: 'text', copy: 'text',
   badge: 'badge', counter: 'badge', pill: 'badge', chip: 'badge', bubble: 'badge', indicator: 'badge',
   table: 'table', grid: 'table', row: 'row', cell: 'cell', column: 'cell',
-  list: 'list', item: 'listitem', entry: 'listitem', option: 'option', result: 'listitem',
+  list: 'list', array: 'list', collection: 'list', item: 'listitem', entry: 'listitem', option: 'option', result: 'listitem',
   card: 'card', tile: 'card',
   section: 'region', panel: 'region', area: 'region', block: 'region', pane: 'region', container: 'region',
   sidebar: 'region', footer: 'region', navbar: 'region', toolbar: 'region',
@@ -281,7 +281,46 @@ export const SYNONYMS = (() => {
 
 export function areSynonyms(a, b) {
   const ga = SYNONYMS.get(a);
-  return ga !== undefined && ga === SYNONYMS.get(b);
+  if (ga !== undefined && ga === SYNONYMS.get(b)) return true;
+  return sameWord(a, b);
+}
+
+// The same word, written short: what developers do to the names of fields. Unlike the looser
+// groups above ("discount" and "coupon" mean much the same on a page), these are safe to treat
+// as one name anywhere, including the keys of a response.
+const SAME_WORD_GROUPS = [
+  ['login', 'signin'], ['logout', 'signout'], ['quantity', 'qty'], ['message', 'msg'], ['address', 'addr'], ['password', 'pwd', 'passwd'],
+  ['image', 'img'], ['picture', 'pic'], ['description', 'desc'], ['button', 'btn'], ['error', 'err'], ['telephone', 'tel', 'phone'],
+  ['configuration', 'config', 'cfg'], ['navigation', 'nav'], ['previous', 'prev'], ['notification', 'notif'], ['email', 'mail'],
+  ['zipcode', 'zip', 'postcode', 'postal'], ['pincode', 'pin'], ['percent', 'pct', 'percentage'], ['reference', 'ref'], ['document', 'doc'],
+  ['application', 'app'], ['administrator', 'admin'], ['authentication', 'auth'], ['organisation', 'organization', 'org'],
+  ['department', 'dept'], ['invoice', 'inv'], ['identifier', 'id'], ['number', 'num'], ['amount', 'amt'], ['information', 'info'],
+  ['repository', 'repo'], ['environment', 'env'], ['maximum', 'max'], ['minimum', 'min'], ['average', 'avg'], ['count', 'cnt'],
+  ['timestamp', 'ts'], ['language', 'lang'], ['location', 'loc'], ['source', 'src'], ['destination', 'dest', 'dst'], ['temperature', 'temp'],
+  ['first', '1st'], ['second', '2nd'], ['third', '3rd'], ['username', 'userid'], ['statistics', 'stats'], ['parameters', 'params'],
+  ['arguments', 'args'], ['latitude', 'lat'], ['longitude', 'lng', 'lon'], ['category', 'cat'], ['specification', 'spec'],
+  ['transaction', 'txn', 'tx'], ['account', 'acct'], ['currency', 'ccy'], ['version', 'ver'], ['value', 'val'], ['length', 'len'], ['index', 'idx'],
+  ['created', 'createdat'], ['updated', 'updatedat'], ['mobile', 'mob'], ['subscription', 'sub'], ['product', 'prod'], ['customer', 'cust']
+];
+const SAME_WORD = (() => {
+  const map = new Map();
+  SAME_WORD_GROUPS.forEach((group, idx) => group.forEach((w) => map.set(w, idx)));
+  return map;
+})();
+
+// Two words that are written as one on a page ("Username") are often two in a response:
+// { "user": { "name": ... } }, "zip_code", "phoneNumber".
+export const COMPOUND_PARTS = {
+  __proto__: null,
+  username: ['user', 'name'], zipcode: ['zip', 'code'], pincode: ['pin', 'code'], postcode: ['post', 'code'], promocode: ['promo', 'code'],
+  subtotal: ['sub', 'total'], homepage: ['home', 'page'], wishlist: ['wish', 'list'], textfield: ['text', 'field'], checkout: ['check', 'out'],
+  signin: ['sign', 'in'], signup: ['sign', 'up'], signout: ['sign', 'out'], login: ['log', 'in'], logout: ['log', 'out']
+};
+
+/** Is one of these the other, written short? */
+export function sameWord(a, b) {
+  const ga = SAME_WORD.get(a);
+  return ga !== undefined && ga === SAME_WORD.get(b);
 }
 
 // Words that carry no information about which element is meant.
@@ -301,7 +340,8 @@ export const ACTION_VERBS = ['double click', 'right click', 'click', 'press', 't
   'type', 'enter', 'input', 'fill', 'fill in', 'fill out', 'write', 'submit', 'send', 'open', 'close', 'go', 'navigate',
   'visit', 'add', 'remove', 'delete', 'clear', 'hover', 'scroll', 'check', 'uncheck', 'tick', 'untick', 'toggle',
   'switch', 'refresh', 'reload', 'search', 'apply', 'save', 'login', 'signin', 'logout', 'signup', 'upload', 'drag',
-  'drop', 'focus', 'leave', 'change', 'update', 'edit', 'increase', 'decrease', 'confirm', 'cancel', 'place', 'pay', 'buy'];
+  'drop', 'focus', 'leave', 'change', 'update', 'edit', 'increase', 'decrease', 'confirm', 'cancel', 'place', 'pay', 'buy',
+  'post', 'call', 'request', 'fetch', 'put', 'patch', 'create', 'query', 'invoke', 'trigger', 'mention', 'curl', 'run'];
 
 /** Base forms the parser recognises after "should". Past participles map back to these. */
 export const PARTICIPLES = {

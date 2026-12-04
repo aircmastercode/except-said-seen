@@ -66,10 +66,14 @@ function toTarget(value, target, proxyOrigin) {
  * of the studio's port (app.localhost).
  * @param {{ hub: object, settings: object, getTarget: () => string }} deps
  */
-export function createProxyHandlers({ hub, settings, config, getTarget }) {
+export function createProxyHandlers({ hub, settings, config, wire, getTarget }) {
   const onRequest = async (req, res) => {
     try {
+      if (wire && await wire.handle(req, res, { getTarget })) return;
       if (await handleExpect(req, res, { hub, settings, config })) return;
+      // While a service (not a page) is being recorded, this port is its front door: every
+      // request is passed on unchanged and written down.
+      if (wire && await wire.gateway(req, res)) return;
     } catch (err) {
       if (!res.headersSent) { res.writeHead(err.status || 500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: err.message })); }
       return;

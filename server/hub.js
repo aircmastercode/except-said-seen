@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { analyze, toMarkdown, toPlaywright } from '../engine/index.js';
+import { analyze, toMarkdown, toTest, toCurl } from '../engine/index.js';
 
 const MAX_EVENTS = 80000;
 const STOP_GRACE_MS = 4000;
@@ -135,11 +135,21 @@ export class Hub {
     if (!s) return null;
     const text = String(u.text || '').replace(/\s+/g, ' ').trim().slice(0, 600);
     if (!text) return null;
-    if (typeof u.sentAt === 'number') s.skew = Date.now() - u.sentAt;
-    const t1 = typeof u.t1 === 'number' ? u.t1 : Date.now() - s.skew;
+    let t0 = typeof u.t0 === 'number' ? u.t0 : undefined;
+    let t1;
+    if (s.target && s.target.mode === 'service') {
+      // A service is timed by this server's clock. What the studio sends is in the browser's:
+      // keep only how long ago it was said.
+      const lag = typeof u.sentAt === 'number' && typeof u.t1 === 'number' ? Math.min(Math.max(0, u.sentAt - u.t1), 120000) : 0;
+      t1 = Date.now() - lag;
+      t0 = typeof u.t0 === 'number' && typeof u.t1 === 'number' && u.t1 >= u.t0 ? t1 - (u.t1 - u.t0) : undefined;
+    } else {
+      if (typeof u.sentAt === 'number') s.skew = Date.now() - u.sentAt;
+      t1 = typeof u.t1 === 'number' ? u.t1 : Date.now() - s.skew;
+    }
     const utter = {
       id: `u${s.utterances.length + 1}-${rid(2)}`,
-      t0: typeof u.t0 === 'number' ? u.t0 : undefined,
+      t0,
       t1,
       raw: text,
       text,
@@ -280,12 +290,12 @@ export class Hub {
   markdown(id, { withTest = true } = {}) {
     const a = this.analysis(id);
     if (!a) return null;
-    return toMarkdown(a, { test: withTest && a.summary.checks ? toPlaywright(a) : undefined, xray: a.xray ? a.xray.name : undefined });
+    return toMarkdown(a, { test: withTest && a.summary.checks ? toTest(a) : undefined, xray: a.xray ? a.xray.name : undefined, curl: a.surface === 'wire' ? toCurl(a) : undefined });
   }
 
   playwright(id) {
     const a = this.analysis(id);
-    return a ? toPlaywright(a) : null;
+    return a ? toTest(a) : null;
   }
 
   // ---- live updates -------------------------------------------------------

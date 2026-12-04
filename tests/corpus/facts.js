@@ -3,6 +3,7 @@
 // the fixture apps by hand: the corpus is only as good as its answers.
 
 import { numberCases, textCases, stateCases, seeCases, countCases, pageCases, changeCases, requestCases, messageCases, pointingCases } from './templates.js';
+import { WIRE_CASES, WIRE_APPS } from './wire-facts.js';
 
 const DISABLED = { yes: ['disabled', 'greyed out', 'not clickable'], no: ['enabled', 'clickable'] };
 const ENABLED = { yes: ['enabled', 'clickable'], no: ['disabled', 'greyed out'] };
@@ -356,5 +357,7 @@ const shop = [
     requestCases({ R: ['orders'], status: 422, wrong: 201 }))
 ];
 
-export const CASES = [...admin, ...login, ...tasks, ...settings, ...shop];
-export const APPS = ['admin', 'login', 'tasks', 'settings', 'shop'];
+// Pages (recorded in a browser) and services (recorded on the wire: see wire-facts.js).
+export const PAGE_CASES = [...admin, ...login, ...tasks, ...settings, ...shop];
+export const CASES = [...PAGE_CASES, ...WIRE_CASES];
+export const APPS = ['admin', 'login', 'tasks', 'settings', 'shop', ...WIRE_APPS];

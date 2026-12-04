@@ -15,7 +15,8 @@ import { parseUtterance } from './parse.js';
 import { evaluate } from './evaluate.js';
 import { buildSteps, triggerPhrase } from './steps.js';
 import { resolve, makeScene } from './resolve.js';
-import { truncate, formatNumber } from './text.js';
+import { truncate, formatNumber, tokenize } from './text.js';
+import { SERVICE_NAMES } from './services.js';
 import { STATE_WORDS } from './lexicon.js';
 
 export const GRACE_MS = 1200;      // how long after settling the page may still catch up
@@ -85,7 +86,7 @@ function frameFor(u, e, world, o) {
   }
 
   const settle = world.settleOf(trigger);
-  if (trigger && !settle.known && !o.stopped && o.now - trigger.t < SETTLE_WAIT_MS) return { pending: true, timed: true, why: 'Waiting for the page to settle…' };
+  if (trigger && !settle.known && !o.stopped && o.now - trigger.t < SETTLE_WAIT_MS) return { pending: true, timed: true, why: trigger.type === 'request' ? 'Waiting for the response…' : 'Waiting for the page to settle…' };
   const following = world.firstActionAfter(t1);
   let tEval = Math.max(t1, settle.t) + GRACE_MS;
   if (following) tEval = Math.max(t1, Math.min(tEval, following.t - 1));
@@ -127,6 +128,20 @@ function publicExpectation(e) {
   return rest;
 }
 
+const clipBody = (s, n) => (typeof s === 'string' && s.length > n ? `${s.slice(0, n)}…` : s);
+
+/** The traffic of a recorded service, for the studio: requests in, calls out, log lines. */
+function wireView(world, stepOfAction) {
+  const exchanges = world.net.filter((n) => n.dir).slice(-200).map((n) => ({
+    id: n.id, t: n.t, dir: n.dir, method: n.method || 'GET', url: n.url, peer: n.peer, noun: n.noun, status: n.status, error: n.error,
+    dur: n.dur, soft: n.soft, step: n.dir === 'in' ? stepOfAction.get(n.id) ?? null : null,
+    reqBody: clipBody(n.reqBody, 4000), resBody: clipBody(n.resBody, 8000), reqNote: n.reqNote, resNote: n.resNote,
+    resType: n.resType ? String(n.resType).split(';')[0] : undefined
+  }));
+  const logs = world.logs.filter((l) => l.surface === 'wire').slice(-300).map((l) => ({ t: l.t, level: l.level, text: truncate(l.text, 400), source: l.source }));
+  return { service: world.service || null, exchanges, logs };
+}
+
 /**
  * @param {{ id?, events: object[], utterances: object[], startedAt?, stoppedAt?, target? }} session
  * @param {{ now?: number, final?: boolean, aliasOf?: Function, sourceLookup?: Function, basePath?: string }} opts
@@ -139,10 +154,16 @@ export function analyze(session, opts = {}) {
   const stepOfAction = new Map(steps.filter((s) => s.actionId != null).map((s) => [s.actionId, s.n]));
   const o = { now, stopped, aliasOf: opts.aliasOf, sourceLookup: opts.sourceLookup, basePath: opts.basePath ?? (session.target && session.target.basePath) };
 
+  // What the parser should know about this recording: whether a service is part of it, and the
+  // names of the other services it talks to ("it should call Slack" is then about a request).
+  const peers = new Set(SERVICE_NAMES);
+  for (const n of world.net) if (n.dir === 'out') for (const w of tokenize(`${n.peer || ''} ${n.label || ''}`)) peers.add(w);
+  const heard = { wire: world.surfaces.has('wire'), wireOnly: world.wireOnly, peers: [...peers] };
+
   const items = [];
   const utterances = [...(session.utterances || [])].filter((u) => !u.deleted).sort((a, b) => a.t1 - b.t1);
   for (const u of utterances) {
-    const parsed = parseUtterance(u.text ?? u.raw ?? '');
+    const parsed = parseUtterance(u.text ?? u.raw ?? '', heard);
     const checks = parsed.expectations.map((e, i) => {
       const id = `${u.id}.${i}`;
       if (e.kind === 'note') {
@@ -201,10 +222,12 @@ export function analyze(session, opts = {}) {
   return {
     title,
     summary,
+    surface: world.wireOnly ? 'wire' : world.surfaces.has('wire') ? 'both' : 'screen',
+    wire: world.surfaces.has('wire') ? wireView(world, stepOfAction) : undefined,
     steps: steps.map(({ action, ...s }) => ({ ...s, el: action && action.el ? { sel: action.el.sel, loc: action.el.loc, label: undefined, eid: action.el.eid } : undefined, value: action ? action.value : undefined, key: action ? action.key : undefined, mods: action ? action.mods : undefined, optionText: action ? action.text : undefined, masked: action ? action.masked : undefined })),
     items,
     observations: {
-      failedRequests: world.net.filter(failedRequest).map((n) => ({ t: n.t, method: n.method, url: pathOf(n.url), status: n.status, error: n.error, resBody: n.resBody ? truncate(String(n.resBody), 300) : undefined })),
+      failedRequests: world.net.filter(failedRequest).map((n) => ({ t: n.t, method: n.method, url: pathOf(n.url), status: n.status, error: n.error, resBody: n.resBody ? truncate(String(n.resBody), 300) : undefined, dir: n.dir, peer: n.peer, soft: n.soft })),
       consoleErrors: world.logsIn(world.t0 - 1, world.t1 + 1, 'error').map((l) => ({ t: l.t, text: truncate(l.text, 300), uncaught: Boolean(l.uncaught), source: l.source, line: l.line, stack: l.stack ? truncate(l.stack, 600) : undefined })),
       requests: world.net.length
     },

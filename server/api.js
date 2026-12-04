@@ -106,7 +106,7 @@ export async function handleApi(req, res, ctx) {
 
   if (p === '/api/sessions' && m === 'POST') {
     const body = await readJSON(req);
-    const mode = ['proxy', 'snippet'].includes(body.mode) ? body.mode : 'demo';
+    const mode = ['proxy', 'snippet', 'service'].includes(body.mode) ? body.mode : 'demo';
     let target;
     const start = typeof body.start === 'string' && body.start.startsWith('/') && !body.start.startsWith('//') ? body.start.slice(0, 400) : null;
     if (mode === 'demo') {
@@ -119,10 +119,26 @@ export async function handleApi(req, res, ctx) {
       state.target = t.upstream;
       state.targetLabel = t.origin;
       target = { mode, url: t.url, origin: t.origin, path: start || t.path, basePath: '/', label: t.host };
+    } else if (mode === 'service') {
+      // A backend, an API or an integration: no page, so the recording is of its traffic.
+      if (body.demo) {
+        target = { mode, demo: true, url: `http://localhost:${config.port}/shop`, origin: `http://localhost:${config.port}`, upstream: `http://127.0.0.1:${config.port}/shop`, basePath: '/', label: 'Tapri orders API' };
+        if (body.build === 'fixed') { target.build = 'fixed'; target.label = 'Tapri orders API, fixed build v1.4.3'; }
+      } else {
+        if (config.hosted) throw Object.assign(new Error('Recording another service is switched off on this hosted copy. Run EXPECT on your own machine for that: docker compose up --build'), { status: 400 });
+        const t = resolveTarget(body.url, config);
+        const prefix = new URL(t.url).pathname.replace(/\/+$/, '');
+        target = { mode, url: t.origin + prefix, origin: t.origin, upstream: t.upstream + prefix, basePath: '/', label: t.host + prefix };
+        state.target = t.upstream;
+        state.targetLabel = t.origin;
+      }
+      target.gateway = { path: '/__expect__/in', port: config.proxyPort || null };
     } else target = { mode, label: 'Your app (snippet)', basePath: '/' };
     // A re-run remembers which recording it repeats, so the report can show before and after.
     if (typeof body.rerunOf === 'string' && hub.get(body.rerunOf)) target.rerunOf = body.rerunOf;
-    const s = hub.create({ target, name: typeof body.name === 'string' ? body.name.slice(0, 120) : undefined, t: typeof body.t === 'number' ? body.t : undefined });
+    // A service is timed by this server's clock (its traffic passes through here), a page by the browser's.
+    const s = hub.create({ target, name: typeof body.name === 'string' ? body.name.slice(0, 120) : undefined, t: mode === 'service' ? undefined : (typeof body.t === 'number' ? body.t : undefined) });
+    if (mode === 'service') hub.addEvents(s.id, { events: [{ k: 'page', surface: 'wire', t: s.startedAt, url: target.url, title: target.label }] });
     sendJSON(res, 201, { id: s.id, token: s.token, target: s.target, startedAt: s.startedAt });
     return true;
   }
@@ -140,8 +156,19 @@ export async function handleApi(req, res, ctx) {
 
   if ((r = /^\/api\/sessions\/([\w-]+)\/stop$/.exec(p)) && m === 'POST') {
     const body = await readJSON(req);
-    const s = hub.stop(r[1], typeof body.t === 'number' ? body.t : undefined);
+    const live = hub.get(r[1]);
+    const serverTimed = live && live.target && live.target.mode === 'service';
+    const s = hub.stop(r[1], !serverTimed && typeof body.t === 'number' ? body.t : undefined);
     if (!s) sendJSON(res, 404, { error: 'No such recording' }); else sendJSON(res, 200, hub.view(s.id));
+    return true;
+  }
+
+  // Send a recorded service's requests again and say the same things: a new recording to compare.
+  if ((r = /^\/api\/sessions\/([\w-]+)\/rerun$/.exec(p)) && m === 'POST') {
+    const body = await readJSON(req);
+    if (!hub.get(r[1])) { sendJSON(res, 404, { error: 'No such recording' }); return true; }
+    const s = await ctx.wire.replay(r[1], { name: typeof body.name === 'string' ? body.name : undefined });
+    sendJSON(res, 201, { id: s.id, note: s.rerunNote });
     return true;
   }
 

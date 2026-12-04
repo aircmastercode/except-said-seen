@@ -26,6 +26,10 @@ export function isBackgroundClick(a) {
 
 /** Imperative form, for the steps list: `Click "Place order" button`. */
 export function describeAction(a) {
+  if (a.type === 'request') {
+    const body = a.req && a.req.body ? squash(a.req.body) : '';
+    return `Send ${a.method || 'GET'} ${truncate(a.path || '/', 90)}${body ? ` with ${truncate(body, 110)}` : ''}`;
+  }
   if (isBackgroundClick(a)) return 'Click an empty part of the page';
   const lbl = a.el ? labelOf(a.el, { ctx: true }) : 'the page';
   switch (a.type) {
@@ -48,6 +52,7 @@ export function describeAction(a) {
 /** Past tense, for "0.4s after you clicked ...". */
 export function triggerPhrase(a) {
   if (!a) return 'the page loaded';
+  if (a.type === 'request') return `you sent ${a.method || 'GET'} ${truncate(String(a.path || '/').split('?')[0], 50)}`;
   if (isBackgroundClick(a)) return 'you clicked an empty part of the page';
   const name = a.el ? `"${truncate(nameOf(a.el), 40)}"` : 'the page';
   switch (a.type) {
@@ -98,8 +103,22 @@ export function buildSteps(world) {
   const items = [];
   const first = world.pages[0];
   if (first) items.push({ t: first.t, type: 'open', text: `Open ${first.url}`, url: first.url });
+  else if (world.service) items.push({ t: world.t0, type: 'service', text: `Start with the service at ${world.service.url}`, url: world.service.url });
 
   for (const a of world.actions) {
+    if (a.type === 'request') {
+      const sent = a.req || {};
+      const h = sent.headers || {};
+      // Only the headers that change what the service does; the rest belong to whoever sent it.
+      const headers = {};
+      for (const k of ['authorization', 'cookie', 'x-api-key', 'accept-language', 'x-requested-with', 'idempotency-key', 'if-match', 'if-none-match']) if (h[k] && h[k] !== '*') headers[k] = h[k];
+      for (const [k, v] of Object.entries(h)) if (/^x-(?!forwarded|real-ip|request-id|amzn|envoy|b3)/.test(k) && !(k in headers)) headers[k] = v;
+      items.push({
+        t: a.t, type: 'request', text: describeAction(a), actionId: a.id, action: a,
+        request: { method: a.method || 'GET', path: a.path || '/', body: sent.body, contentType: h['content-type'], headers, note: sent.note }
+      });
+      continue;
+    }
     items.push({ t: a.t, type: a.type, text: describeAction({ ...a, el: settledElement(world, a) }), actionId: a.id, action: a, background: isBackgroundClick(a) || undefined });
   }
 

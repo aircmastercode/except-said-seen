@@ -92,6 +92,8 @@ function sayTheSame(name, where) {
 /** `"Place order" button`, `"Cart count"`, `"Email" field`, `"Price" in "Masala Chai"` */
 export function labelOf(d, { ctx = false } = {}) {
   if (!d) return 'the element';
+  // A field of a response is referred to by its path, as given by whoever described it.
+  if (d.as) return d.as;
   const name = nameOf(d);
   const noun = roleNoun(d);
   let label = `"${name}"`;
