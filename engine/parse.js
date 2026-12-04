@@ -10,7 +10,7 @@
 
 import { squash, tokenize, stem, wordsToNumbers, truncate } from './text.js';
 import {
-  lookupState, STATE_OPPOSITE, STATE_WORDS, splitKind, KIND_NOUN, TYPE_NOUNS, COMPOUNDS, ACTION_VERBS,
+  lookupState, STATE_OPPOSITE, STATE_WORDS, splitKind, KIND_NOUN, TYPE_NOUNS, COMPOUNDS, ACTION_VERBS, WIRE_VERBS,
   PARTICIPLES, THIRD_PERSON, VISUAL_WORDS, VAGUE_WORDS, TARGET_STOPWORDS, HINGLISH_MARKERS
 } from './lexicon.js';
 import { hinglishToEnglish } from './hinglish.js';
@@ -1336,8 +1336,14 @@ function parseShould(clause, env) {
     }
   }
   // "The bot should reply", "it should answer in the thread": a message goes out.
-  if (HEARD.wire && (isPage || isPerson) && /^(?:reply|write back|answer back|post a reply|send a reply|say something)(?: back)?(?: (?:in|on|to) (?:the |a )?(?:thread|channel|chat|conversation|user|customer))?$/.test(stripTrailing(pred))) {
-    return [exp('exists', { op: neg ? 'absent' : 'present', target: makeTarget('message') })];
+  if (HEARD.wire && (isPage || isPerson)) {
+    const says = /^(.*?),? (?:saying|that says|which says|with the (?:text|message|words?)) (.+)$/.exec(stripTrailingForValue(pred));
+    const act = says ? says[1] : stripTrailing(pred);
+    if (/^(?:reply|write back|answer back|message back|post back|post a reply|send a reply|say something)(?: back)?(?: (?:in|on|to) (?:the |a )?(?:thread|channel|chat|conversation|user|customer|me|them))?$/.test(act)) {
+      return [exp('exists', { op: neg ? 'absent' : 'present', target: makeTarget('message'), text: says ? restoreQuotes(says[2], env.quotes) : undefined, quoted: (says && /^qzq\d+qzq$/.test(says[2])) || undefined })];
+    }
+    // "It should respond saying user not found": those words, wherever the service put them.
+    if (says && /^(?:respond|answer)$/.test(act)) return [exp('exists', { op: neg ? 'absent' : 'present', text: restoreQuotes(says[2], env.quotes), quoted: /^qzq\d+qzq$/.test(says[2]) || undefined })];
   }
   // "It should respond": it answers, and the answer is not a failure.
   if (HEARD.wireOnly && isPage && /^(?:respond|answer)$/.test(stripTrailing(pred))) return [exp('outcome', { op: neg ? 'failure' : 'success' })];
@@ -1620,7 +1626,58 @@ function parseClause(clauseIn, env) {
 // ---------------------------------------------------------------------------
 
 const COND_KW = '(?:when|whenever|once|after|as soon as|if|upon|on|while|every time|each time|the moment|by)';
-const COND_START = new RegExp(`^(${COND_KW}) ((?:i|we|you|the user|user|someone) )?(?:(?:have|has|had) )?((?:${ACTION_VERBS.join('|')})(?:ed|d|ing|s|es|ping|ting|ging)?)\\b`);
+// "deleting", "choosing", "getting": how a verb is written with -ing.
+const gerundOf = (v) => (/[^aeiou]e$/.test(v) || /ue$/.test(v) ? v.slice(0, -1) : /^(?:get|put|run|hit|dm|tap|drag|drop|submit|log|scan)$/.test(v) ? v + v.slice(-1) : v) + 'ing';
+// "placed", "submitted", "applied", and the ones that follow no rule.
+const IRREGULAR_PP = { __proto__: null, send: ['sent'], pay: ['paid'], buy: ['bought'], choose: ['chosen'], write: ['written'], hit: ['hit'], put: ['put'], run: ['run'], read: ['read'], get: ['got', 'gotten'], leave: ['left'], go: ['gone'], pick: ['picked'] };
+function participlesOf(v) {
+  if (IRREGULAR_PP[v]) return IRREGULAR_PP[v];
+  if (/e$/.test(v)) return [v + 'd'];
+  if (/[^aeiou]y$/.test(v)) return [v.slice(0, -1) + 'ied'];
+  // "submitted", and "cancelled" or "canceled": a final consonant is doubled or not.
+  if (/[aeiou][bdglmnprt]$/.test(v) && !/[aeiou]{2}[bdglmnprt]$/.test(v)) return [v + 'ed', v + v.slice(-1) + 'ed'];
+  return [v + 'ed'];
+}
+const E_GERUNDS = ACTION_VERBS.filter((v) => gerundOf(v) !== v + 'ing' && !v.includes(' ')).map(gerundOf).join('|');
+const COND_START = new RegExp(`^(${COND_KW}) ((?:i|we|you|the user|user|someone) )?(?:(?:have|has|had) )?((?:${ACTION_VERBS.join('|')})(?:ed|d|ing|s|es|ping|ting|ging)?|${E_GERUNDS})\\b`);
+
+// With a service in the recording: "when I post an order", "after creating a user", "once I mention the bot".
+const WIRE_VERB_RX = [...new Set(WIRE_VERBS)].join('|');
+const WIRE_GERUND_RX = [...new Set(WIRE_VERBS)].map(gerundOf).join('|');
+const COND_START_WIRE = new RegExp(`^(${COND_KW}) (?:((?:i|we|you|the user|user|someone|the client|the tester) )(?:(?:have|has|had|just) )?((?:${WIRE_VERB_RX})(?:ed|d|s|es)?)|()(${WIRE_GERUND_RX}))\\b`);
+const COND_TAIL_WIRE = new RegExp(`^(.*\\bshould\\b.*?),? (${COND_KW}) (?:((?:i|we|you|the user|user|someone) )(?:(?:have|has|had|just) )?((?:${WIRE_VERB_RX})(?:ed|d|s|es)?)|()(${WIRE_GERUND_RX}))\\b (.+)$`);
+const ALL_VERBS = [...ACTION_VERBS, ...WIRE_VERBS];
+
+// "When the order is placed", "once the form has been submitted": the same condition, said of
+// the thing instead of the person. Words that describe how something is ("checked", "closed",
+// "selected") are a state to be looked at, not an action to wait for.
+const STATE_NOT_ACTION = /^(?:checked|unchecked|ticked|unticked|selected|closed|opened|filled|cleared|focused|hovered|toggled|switched|left|gone|read|run|put|hit)$/;
+const passiveMap = (verbs) => {
+  const map = new Map();
+  for (const v of verbs) if (!v.includes(' ')) for (const pp of participlesOf(v)) if (!STATE_NOT_ACTION.test(pp) && !map.has(pp)) map.set(pp, v);
+  return map;
+};
+const PASSIVE_PAGE = passiveMap(ACTION_VERBS);
+const PASSIVE_WIRE = passiveMap(ALL_VERBS);
+const passiveRx = (map) => new RegExp(`^(${COND_KW}) ((?:the|a|an|my|our|this|that|each|every|any|some|one|another) .+?|\\w+) (?:(is|are|gets|get|is being|are being)|(has been|have been|was|were|got)) (${[...map.keys()].join('|')})\\b ?(.*)$`);
+const PASSIVE_RX_PAGE = passiveRx(PASSIVE_PAGE);
+const PASSIVE_RX_WIRE = passiveRx(PASSIVE_WIRE);
+
+// "When the cart is empty", "if the user is an admin": not something to wait for but something
+// that has to be so. It is checked first, and what follows is only judged if it holds.
+const STATE_COND = /^(when|whenever|if|once|while|as long as|given that|given|assuming that|assuming|provided that|provided|in case|unless) (.+)$/;
+const STATE_VERB = /\b(?:is|are|was|were|has|have|shows?|says?|contains?|equals?|reads?|exists?|isn't|aren't|is not|are not|does not|doesn't|there is|there are)\b/;
+
+/** Where the main clause begins in "…condition… the total should be 300": at a comma, or at the last thing that could be its subject. */
+function mainClauseAt(text) {
+  const modal = MODAL_RX.exec(text);
+  const comma = text.search(/,\s*(?:then\s+)?/);
+  if (comma !== -1 && (!modal || comma < modal.index)) return comma;
+  if (!modal) return -1;
+  const before = text.slice(0, modal.index);
+  const starters = [...before.matchAll(/(?:^|\s)(?:then |and )?(?=(?:i|we|it|there|this|that|nothing|everything|the|a|an|my|no|these|those|its|their|every|each|all) )/g)];
+  return starters.length ? starters[starters.length - 1].index : -1;
+}
 
 /**
  * Does this read as a condition? "On clicking pay" and "after I click pay" do. "On type query"
@@ -1639,6 +1696,11 @@ function plausibleCond(keyword, subject, verbForm) {
 function extractCondition(sentence) {
   let m = COND_START.exec(sentence);
   if (m && !plausibleCond(m[1], m[2], m[3])) m = null;
+  if (!m && HEARD.wire) {
+    const w = COND_START_WIRE.exec(sentence);
+    if (w) m = Object.assign([w[0], w[1], w[2] ?? w[4], w[3] ?? w[5]], { index: w.index });
+    if (m && !plausibleCond(m[1], m[2], m[3])) m = null;
+  }
   if (!m) {
     // Trailing form: "it should show an error when I click pay"
     // Free-text values ("it should say click here when ready") must not be cut in half.
@@ -1646,6 +1708,33 @@ function extractCondition(sentence) {
     const place = tail && /^(?:on|at|in)$/.test(tail[2]) && /^(?:page|screen|view|form|section|tab|panel|field|button|link|modal|dialog|menu|box|bar|area|window)\b/.test(tail[5]);
     if (tail && !place && plausibleCond(tail[2], tail[3], tail[4]) && !/\bshould (?:not )?(?:say|read|state|mention|print|tell)\b/.test(tail[1])) {
       return { cond: buildCond(tail[2], tail[4], tail[5]), main: tail[1].trim() };
+    }
+    // "It should return 201 when I post an order"
+    const w = HEARD.wire && !tail ? COND_TAIL_WIRE.exec(sentence) : null;
+    if (w && plausibleCond(w[2], w[3] ?? w[5], w[4] ?? w[6]) && !/\bshould (?:not )?(?:say|read|state|mention|print|tell)\b/.test(w[1])) {
+      return { cond: buildCond(w[2], w[4] ?? w[6], w[7]), main: w[1].trim() };
+    }
+    // "When the order is placed, a message should be sent": the action, said of the thing it is done to.
+    const p = (HEARD.wire ? PASSIVE_RX_WIRE : PASSIVE_RX_PAGE).exec(sentence);
+    if (p && !MODAL_RX.test(p[2]) && p[6]) {
+      const at = mainClauseAt(p[6]);
+      const main = (at === -1 ? '' : p[6].slice(at)).replace(/^[,\s]+(?:then\s+)?/, '').replace(/^(?:then|and) /, '').trim();
+      if (main && hasModal(main)) {
+        const rest = at > 0 ? p[6].slice(0, at).trim() : '';
+        const object = `${p[2]}${rest ? ` ${rest}` : ''}`;
+        const verb = (HEARD.wire ? PASSIVE_WIRE : PASSIVE_PAGE).get(p[5]);
+        return { cond: { keyword: p[1], tense: p[4] ? 'past' : 'present', verb, phrase: squash(object.replace(/^(?:the|a|an|my|our) /, '')), tokens: contentTokens(object), passive: true }, main };
+      }
+    }
+    // "When the cart is empty, the button should be disabled": a state that has to hold.
+    const st = STATE_COND.exec(sentence);
+    if (st) {
+      const at = mainClauseAt(st[2]);
+      const clause = at > 0 ? st[2].slice(0, at).trim().replace(/,$/, '') : '';
+      const main = at > 0 ? st[2].slice(at).replace(/^[,\s]+(?:then\s+)?/, '').replace(/^(?:then|and) /, '').trim() : '';
+      if (clause && main && hasModal(main) && !hasModal(clause) && STATE_VERB.test(clause) && clause.split(' ').length >= 3) {
+        return { cond: null, when: { text: clause, negated: st[1] === 'unless' || undefined }, main };
+      }
     }
     return { cond: null, main: sentence };
   }
@@ -1668,11 +1757,11 @@ function extractCondition(sentence) {
 }
 
 function buildCond(keyword, verbForm, rest) {
-  const past = /(?:ed|d)$/.test(verbForm) && !ACTION_VERBS.includes(verbForm);
+  const past = /(?:ed|d)$/.test(verbForm) && !ALL_VERBS.includes(verbForm);
   const gerund = /ing$/.test(verbForm);
   let tense = 'present';
   if (past || (gerund && /^(?:after|upon|on|by)$/.test(keyword))) tense = 'past';
-  const base = ACTION_VERBS.find((v) => verbForm === v || verbForm.startsWith(v.replace(/e$/, ''))) || verbForm;
+  const base = ALL_VERBS.find((v) => verbForm === v) || ALL_VERBS.find((v) => verbForm === gerundOf(v) || verbForm.startsWith(v.replace(/e$/, ''))) || verbForm;
   return { keyword, tense, verb: base, phrase: squash(rest.replace(/^(?:on|the|in|into|at|to) /, '')), tokens: contentTokens(rest) };
 }
 
@@ -1832,7 +1921,7 @@ function parseSentence(sentenceRaw, env) {
   const reasonCut = lead.replace(REASON_TAIL, '').trim();
   if (reasonCut && reasonCut !== lead && (hasModal(reasonCut) || !hasModal(lead))) lead = reasonCut;
 
-  const { cond, main: afterCond } = extractCondition(lead);
+  const { cond, when, main: afterCond } = extractCondition(lead);
   let sentence = stripLeadIns(afterCond).s;
   const sentEnv = { ...env, explicit: hadLeadIn || /\bexpect/.test(sentenceIn) };
 
@@ -1933,6 +2022,12 @@ function parseSentence(sentenceRaw, env) {
   }
 
   if (cond) for (const e of results) e.cond = cond;
+  if (when) {
+    // The condition is read as a statement of its own: "the cart is empty".
+    const pre = parseSentence(when.text, env).filter((k) => !k.when);
+    const checks = pre.filter((k) => k.kind !== 'note');
+    for (const e of results) if (e.kind !== 'note') e.when = { text: restoreQuotes(when.text, env.quotes), negated: when.negated, expectations: checks };
+  }
   return results;
 }
 
@@ -2122,6 +2217,18 @@ function parseHeard(raw) {
       if (typeof e.text === 'string' && !e.quoted) e.text = recase(e.text, original);
       e.confidence = (CONFIDENCE[e.mood] ?? 0.6) - (e.weak ? 0.2 : 0);
       e.understood = describeExpectation(e);
+      // The condition it depends on is an expectation of its own, read the same way.
+      if (e.when) {
+        e.when.text = unmark(e.when.text);
+        for (const k of e.when.expectations) {
+          if (k.understood) continue;
+          requote(k, quotes);
+          if (typeof k.value === 'string' && !k.quoted && k.kind !== 'url' && k.kind !== 'network') k.value = recase(k.value, original);
+          if (typeof k.text === 'string' && !k.quoted) k.text = recase(k.text, original);
+          k.understood = describeExpectation(k);
+          unmarkAll(k);
+        }
+      }
     }
     if (e.source) e.source = restoreQuotes(e.source, quotes);
   });

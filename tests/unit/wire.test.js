@@ -608,6 +608,151 @@ test('a recorded response is judged by the same engine as a page, from saved eve
   assert.match(toMarkdown(a, { test: spec }), /\*\*Field:\*\* `total`/);
 });
 
+// ---------------------------------------------------------------------------
+// Things that happen later, and things that happen out of sight
+// ---------------------------------------------------------------------------
+
+/** A recording of a service, built by hand: requests the tester sent, and calls the service made. */
+function wireRecording(t0 = 1_700_000_000_000) {
+  const events = [{ k: 'page', surface: 'wire', t: t0, url: 'http://localhost:8080', title: 'bot' }];
+  let n = 0;
+  let o = 0;
+  return {
+    t0, events,
+    request(at, method, path, status, body, { settle = 400 } = {}) {
+      const id = `x${++n}`;
+      const x = { k: 'net', t: t0 + at, id, dir: 'in', surface: 'wire', method, url: path, status, ok: status < 400, dur: 5, resBody: body === undefined ? '' : JSON.stringify(body), resType: 'application/json' };
+      events.push({ k: 'action', t: t0 + at, id, type: 'request', surface: 'wire', method, path, el: { eid: `~req:${id}`, tag: 'request', name: `${method} ${path}` } },
+        x, { k: 'snap', t: t0 + at + 6, surface: 'wire', els: projectResponse(x), gone: [] });
+      if (settle) events.push({ k: 'settle', t: t0 + at + settle, action: id, surface: 'wire' });
+      return this;
+    },
+    slack(at, text, channel = 'C024BE91L', answer = { ok: true }) {
+      const seq = ++o;
+      const x = {
+        k: 'net', t: t0 + at, id: `o${seq}`, seq, dir: 'out', surface: 'wire', method: 'POST', url: 'https://slack.com/api/chat.postMessage', host: 'slack.com', peer: 'Slack', noun: 'message',
+        words: ['slack', 'message', 'chat', 'post'], status: 200, ok: true, dur: 20, reqBody: JSON.stringify({ channel, text }), reqType: 'application/json', resBody: JSON.stringify(answer), resType: 'application/json',
+        soft: answer.ok === false ? `the body says ok is false: ${answer.error}` : undefined
+      };
+      events.push(x, { k: 'snap', t: t0 + at + 20, surface: 'wire', els: projectCall(x), gone: [] });
+      return this;
+    },
+    /** Judge sentences, live (`now`) or once the recording is stopped (`stop`). */
+    say(said, { now, stop } = {}) {
+      const utterances = said.map(([at, text], i) => ({ id: `u${i + 1}`, t0: t0 + at - 800, t1: t0 + at, text }));
+      const session = { events: events.filter((e) => e.t <= t0 + (stop ?? now)), utterances: utterances.filter((u) => u.t1 <= t0 + (stop ?? now)), startedAt: t0 };
+      if (stop !== undefined) session.stoppedAt = t0 + stop;
+      const a = analyze(session, { now: t0 + (stop ?? now) });
+      return Object.assign(a.items.map((it) => it.checks.map((c) => `${c.status}: ${c.verdict.seen}`)), { analysis: a });
+    }
+  };
+}
+
+test('a bot that answers later is waited for, and judged on what it had sent by the time the tester moved on', () => {
+  // The event is acknowledged at 1.0 s; the reply is posted at 6.0 s, when the model has finished.
+  const rec = wireRecording().request(1000, 'POST', '/slack/events', 200, { ok: true }).slack(6000, 'Order 1041 is preparing.');
+  const said = [[2000, 'the bot should reply saying order 1041 is preparing']];
+
+  // Just after it was said, nothing has been sent. That is "not yet", not "no".
+  const early = rec.say(said, { now: 3500 });
+  assert.match(early[0][0], /^pending: Not yet\. No message was sent after POST \/slack\/events\. Still watching for it…/);
+  assert.equal(early.analysis.items[0].checks[0].verdict.timed, true, 'the studio is told to look again');
+  // Once it arrives, it matches.
+  assert.deepEqual(rec.say(said, { now: 6500 })[0], ['match: The message sent to Slack to "C024BE91L" says "Order 1041 is preparing."']);
+  // Stopped before it arrived: by then it had not been sent.
+  assert.deepEqual(rec.say(said, { stop: 4000 })[0], ['mismatch: No message was sent after POST /slack/events']);
+  // Stopped after: the whole of what the service did counts.
+  assert.deepEqual(rec.say(said, { stop: 9000 })[0], ['match: The message sent to Slack to "C024BE91L" says "Order 1041 is preparing."']);
+
+  // "Nothing should be sent" can be right for a while and then wrong. The last word is what was sent.
+  const quiet = [[2000, 'no message should be sent']];
+  assert.match(rec.say(quiet, { now: 3500 })[0][0], /^match: No message was sent/);
+  assert.match(rec.say(quiet, { stop: 9000 })[0][0], /^mismatch: The message sent to Slack to "C024BE91L" says/);
+
+  // Patience runs out: 45 seconds after the request settled, "not yet" becomes "no".
+  const never = wireRecording().request(1000, 'POST', '/slack/events', 200, { ok: true });
+  assert.match(never.say(said, { now: 30000 })[0][0], /^pending: Not yet/);
+  assert.deepEqual(never.say(said, { now: 60000 })[0], ['mismatch: No message was sent after POST /slack/events']);
+
+  // One that was sent and says something else is judged as it stands, at once.
+  const other = wireRecording().request(1000, 'POST', '/slack/events', 200, { ok: true }).slack(1300, 'Let me check…');
+  assert.deepEqual(other.say(said, { now: 3500 })[0], ['mismatch: The message sent to Slack to "C024BE91L" says "Let me check…"']);
+  // ... and judged again when the real answer follows.
+  other.slack(5000, 'Order 1041 is preparing.');
+  assert.deepEqual(other.say(said, { now: 5500 })[0], ['match: The message sent to Slack to "C024BE91L" says "Order 1041 is preparing."']);
+
+  // Moving on closes the window: what arrives after the next request belongs to that one.
+  const moved = wireRecording().request(1000, 'POST', '/slack/events', 200, { ok: true }).request(4000, 'POST', '/slack/events', 200, { ok: true }).slack(6000, 'Order 1041 is preparing.');
+  const both = moved.say([[2000, 'the bot should reply'], [8000, 'the bot should reply']], { stop: 10000 });
+  assert.deepEqual(both.map((c) => c[0].split(':')[0]), ['mismatch', 'match']);
+});
+
+test('a step the tester only describes is taken as a step, when there is no page to see it on', () => {
+  // A bot in Socket Mode: nothing arrives over HTTP. The tester types in Slack and says so.
+  const rec = wireRecording().slack(2500, 'Order 1041 is preparing.');
+  const said = [
+    [1000, 'I mentioned the bot in the orders channel'],
+    [4000, 'the bot should reply saying order 1041 is preparing'],
+    [10000, "I've asked about order 9999."],
+    [12000, 'the bot should not reply'],
+    [12500, 'the bot should reply']
+  ];
+  const out = rec.say(said, { stop: 14000 });
+  assert.match(out[0][0], /^note: Taken as a step you did: "Mentioned the bot in the orders channel"/);
+  assert.deepEqual(out[1], ['match: The message sent to Slack to "C024BE91L" says "Order 1041 is preparing."']);
+  assert.match(out[2][0], /^note: Taken as a step you did: "Asked about order 9999"/);
+  // The reply to the first step is not counted against the second.
+  assert.match(out[3][0], /^match: No message was sent/);
+  assert.match(out[4][0], /^mismatch: No message was sent/);
+  const a = out.analysis;
+  assert.deepEqual(a.steps.map((x) => x.text), [
+    'Start with the service at http://localhost:8080',
+    'Mentioned the bot in the orders channel (as told by the tester)',
+    'Asked about order 9999 (as told by the tester)'
+  ]);
+  assert.equal(a.items[1].checks[0].timing.triggerLabel, 'you said "Mentioned the bot in the orders channel"');
+  assert.equal(a.items[1].afterStep, 2);
+  assert.equal(a.items[3].afterStep, 3);
+  assert.equal(a.summary.notes, 2);
+
+  // Said the other way round, before doing it: what the service does next is what it was about.
+  const before = wireRecording().slack(3000, 'Order 1041 is preparing.');
+  assert.deepEqual(before.say([[1000, 'when I mention the bot it should reply saying order 1041 is preparing']], { stop: 9000 })[0], ['match: The message sent to Slack to "C024BE91L" says "Order 1041 is preparing."']);
+  assert.match(before.say([[1000, 'when I mention the bot it should reply saying order 1041 is preparing']], { now: 2000 })[0][0], /^pending: Waiting for your next request, or for the service to do something…/);
+  const nothing = wireRecording();
+  assert.match(nothing.say([[1000, 'when I mention the bot it should reply']], { stop: 9000 })[0][0], /^unverified: You said this would happen after your next action, but the recording ended before one/);
+
+  // An expectation is never mistaken for a step, and on a page a step is something EXPECT sees for itself.
+  assert.match(rec.say([[1000, 'I sent a message and it should reply']], { stop: 9000 })[0].join(' '), /^(?!note: Taken as a step)/);
+  const page = new Recording();
+  page.page('http://app.test/', 'App').full([el({ eid: 'p1:1', tag: 'button', role: 'button', name: 'Save', text: 'Save' })]);
+  const onPage = analyze({ events: page.events, utterances: [{ id: 'u1', t1: page.t + 500, text: 'I clicked the save button' }], startedAt: page.t0, stoppedAt: page.t + 900 }, { now: page.t + 900 });
+  assert.doesNotMatch(onPage.items[0].checks[0].verdict.seen, /Taken as a step/);
+  assert.deepEqual(onPage.steps.map((x) => x.type), ['open']);
+});
+
+test('"when I post an order" is about the request that was just sent, if that is what it was', () => {
+  const rec = wireRecording()
+    .request(1000, 'GET', '/api/users', 200, { users: [{ id: 1 }, { id: 2 }, { id: 3 }] })
+    .request(5000, 'DELETE', '/api/users/3', 204)
+    .request(9000, 'POST', '/api/orders', 201, { order: { id: 7, total: 300 } });
+  // (A described step right after a request through the gateway is that request, not a new step.)
+  assert.deepEqual(rec.say([[2000, 'I fetched the users'], [3000, 'it should return 3 users']], { stop: 4000 }).analysis.steps.map((x) => x.type), ['service', 'request']);
+  const out = rec.say([
+    [2000, 'when I get the users it should return 3 users'],           // said after doing it: about the request just sent
+    [3000, 'when I delete user 3 it should return no content'],        // said before doing it: about the next request
+    [6000, 'after deleting the user it should return no content'],
+    [10000, 'when I post an order the total should be 300'],
+    [10500, 'when I get the users it should return 3 users']           // not the last request, and none follows
+  ], { stop: 12000 });
+  assert.deepEqual(out[0], ['match: 3 found in "users": "users[0]", "users[1]", "users[2]"']);
+  assert.deepEqual(out[1], ['match: DELETE /api/users/3 returned 204']);
+  assert.deepEqual(out[2], ['match: DELETE /api/users/3 returned 204']);
+  assert.deepEqual(out[3], ['match: "order.total" shows 300']);
+  assert.match(out[4][0], /^unverified: You said this would happen after your next action/);
+  assert.deepEqual(out.analysis.items.map((it) => it.afterStep), [2, 3, 3, 4, 4]);
+});
+
 test('a recording made by hand, of a page only, is unchanged by any of this', () => {
   const rec = new Recording();
   rec.page('http://app.test/', 'App').full([el({ eid: 'p1:1', tag: 'span', testid: 'status', text: 'delivered' }), el({ eid: 'p1:2', tag: 'span', testid: 'total', text: '404' })]);

@@ -340,8 +340,14 @@ export const ACTION_VERBS = ['double click', 'right click', 'click', 'press', 't
   'type', 'enter', 'input', 'fill', 'fill in', 'fill out', 'write', 'submit', 'send', 'open', 'close', 'go', 'navigate',
   'visit', 'add', 'remove', 'delete', 'clear', 'hover', 'scroll', 'check', 'uncheck', 'tick', 'untick', 'toggle',
   'switch', 'refresh', 'reload', 'search', 'apply', 'save', 'login', 'signin', 'logout', 'signup', 'upload', 'drag',
-  'drop', 'focus', 'leave', 'change', 'update', 'edit', 'increase', 'decrease', 'confirm', 'cancel', 'place', 'pay', 'buy',
-  'post', 'call', 'request', 'fetch', 'put', 'patch', 'create', 'query', 'invoke', 'trigger', 'mention', 'curl', 'run'];
+  'drop', 'focus', 'leave', 'change', 'update', 'edit', 'increase', 'decrease', 'confirm', 'cancel', 'place', 'pay', 'buy'];
+
+// What is done to a service rather than to a page. Many of these are nouns as well ("the order",
+// "a post", "the list"), so as the verb of a condition they need a subject: "when I post ...".
+export const WIRE_VERBS = ['post', 'call', 'request', 'fetch', 'get', 'put', 'patch', 'create', 'query', 'invoke', 'trigger', 'mention',
+  'curl', 'run', 'ask', 'message', 'ping', 'dm', 'reply', 'react', 'invite', 'publish', 'queue', 'schedule', 'start', 'restart',
+  'deploy', 'import', 'export', 'sync', 'retry', 'approve', 'reject', 'refund', 'charge', 'order', 'register', 'subscribe',
+  'unsubscribe', 'list', 'read', 'look up', 'lookup', 'authenticate', 'authorize', 'list', 'receive'];
 
 /** Base forms the parser recognises after "should". Past participles map back to these. */
 export const PARTICIPLES = {

@@ -227,7 +227,7 @@ export class Hub {
         for (const c of it.checks) {
           if (c.status !== 'mismatch') continue;
           try {
-            const found = map.suspects(c, value);
+            const found = map.suspects(c, value);                 // (the analysis says which request a field came from)
             if (found.suspects.length) c.suspects = found.suspects;
             if (found.claims.length) c.claims = found.claims;
           } catch (err) { this.log(`x-ray lookup failed: ${err.message}`); }

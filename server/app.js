@@ -20,6 +20,7 @@ import { scanLocal } from './xray/index.js';
 import { rewriteExpectation } from './integrations/llm.js';
 import { parseUtterance } from '../engine/index.js';
 import { createShop, startShop } from '../demo-shop/server.js';
+import { createChat } from '../demo-shop/chat-stub.js';
 
 const STUDIO = path.join(ROOT, 'studio');
 const ENGINE = path.join(ROOT, 'engine');
@@ -63,14 +64,15 @@ export function createExpect(config, { log = () => {} } = {}) {
 
   // The demo shop's source is in the image, so its X-ray is ready before the first recording.
   try {
-    state.maps.demo = scanLocal(config.xrayDir, { ignore: ['fixed'], name: 'Tapri demo shop' });
+    // (chat-stub.js stands in for someone else's chat service; it is not the shop's code.)
+    state.maps.demo = scanLocal(config.xrayDir, { ignore: ['fixed', 'chat-stub.js'], name: 'Tapri demo shop' });
   } catch (err) {
     log(`x-ray of ${config.xrayDir} skipped: ${err.message}`);
   }
 
   const hub = new Hub({
     dataDir: config.dataDir,
-    getAppMap: (s) => (s.target && s.target.mode === 'demo' ? state.maps.demo : state.maps.user),
+    getAppMap: (s) => (s.target && (s.target.mode === 'demo' || s.target.demo) ? state.maps.demo : state.maps.user),
     log
   });
 
@@ -90,9 +92,18 @@ export function createExpect(config, { log = () => {} } = {}) {
     };
   }
 
-  const shop = createShop({ basePath: '/shop', build: config.shopBuild });
   // The wire: requests to a service under test, the calls it makes to others, its logs.
   const wire = createWire({ hub, config, log });
+  // The demo shop tells its kitchen about new orders in a chat service. Its CHAT_API_URL points
+  // at the relay, as any backend's would while it is being tested; behind the relay is a
+  // stand-in for that chat service, so the demo needs no account anywhere.
+  const chatConfig = {
+    url: () => `http://127.0.0.1:${config.port}/__expect__/relay/~slack/http/127.0.0.1:${config.port}/demo-chat/api`,
+    token: 'xoxb-demo-tapri-kitchen-bot'
+  };
+  const shopLog = (line) => wire.logLine(line, 'shop');
+  const shop = createShop({ basePath: '/shop', build: config.shopBuild, chat: chatConfig, log: shopLog });
+  const chat = createChat({ basePath: '/demo-chat' });
   const ctx = { hub, config, state, settings, wire };
 
   // The same proxy answers on app.localhost:<studio port>, so one published port is enough.
@@ -126,6 +137,7 @@ export function createExpect(config, { log = () => {} } = {}) {
     if (await handleExpect(req, res, ctx)) return;
     if (await handleApi(req, res, ctx)) return;
 
+    if (p.startsWith('/demo-chat/')) { if (await chat(req, res)) return; }
     if (p === '/shop') { res.writeHead(302, { location: '/shop/' + url.search }); res.end(); return; }
     if (p.startsWith('/shop/')) {
       if (await shop(req, res, { transformHtml: (html) => injectRecorder(html) })) return;
@@ -161,7 +173,7 @@ export function createExpect(config, { log = () => {} } = {}) {
       config.port = await listen(main, config.port, config.host);
       if (proxy) config.proxyPort = await listen(proxy, config.proxyPort, config.host);
       if (config.shopPort || config.enableShop) {
-        shopServer = await startShop({ port: config.shopPort, host: config.host, build: config.shopBuild });
+        shopServer = await startShop({ port: config.shopPort, host: config.host, build: config.shopBuild, chat: chatConfig, log: shopLog });
         const actual = shopServer.address().port;
         // The default proxy target follows the shop to whichever port it actually got.
         if (!config.targetExplicit) { state.target = `http://127.0.0.1:${actual}`; state.targetLabel = `http://localhost:${actual}`; }

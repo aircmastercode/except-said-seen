@@ -9,6 +9,8 @@ import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { PRODUCTS, COUPONS } from './products.js';
+import * as released from './notify.js';
+import * as fixed from './fixed/notify.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(HERE, 'public');
@@ -49,12 +51,15 @@ function validateOrder(order) {
 }
 
 /**
- * @param {{ basePath?: string, build?: 'buggy'|'fixed' }} options
+ * @param {{ basePath?: string, build?: 'buggy'|'fixed', chat?: { url?: string|(() => string), token?: string }, log?: (line: string) => void }} options
  *   basePath  URL prefix the shop is served under ('' for the root)
  *   build     which release to serve when the visitor has not chosen one (default: the buggy one)
+ *   chat      the team's chat service, where the kitchen hears about new orders (CHAT_API_URL, CHAT_BOT_TOKEN)
+ *   log       where the server writes its log lines
  * @returns {(req, res, opts?: { transformHtml?: (html: string) => string }) => Promise<boolean>}
  */
-export function createShop({ basePath = '', build: defaultBuild = 'buggy' } = {}) {
+export function createShop({ basePath = '', build: defaultBuild = 'buggy', chat = {}, log = () => {} } = {}) {
+  const chatUrl = () => String((typeof chat.url === 'function' ? chat.url() : chat.url) || '').replace(/\/+$/, '');
   const orders = new Map();
   let nextOrder = 1042;
   const shell = fs.readFileSync(path.join(PUBLIC, 'index.html'), 'utf8');
@@ -108,6 +113,14 @@ export function createShop({ basePath = '', build: defaultBuild = 'buggy' } = {}
       const discount = c ? Math.round(subtotal * c.percent / 100) : 0;
       const saved = { id: nextOrder++, items: order.items, customer: { name: order.customer.name }, subtotal, discount, total: subtotal - discount, placedAt: Date.now() };
       orders.set(String(saved.id), saved);
+      log(`order ${saved.id} placed total=${saved.total}`);
+      // Tell the kitchen. The order stands whether or not they hear about it.
+      const lines = order.items.map((line) => ({ qty: Number(line.qty), name: PRODUCTS.find((x) => x.id === line.id).name }));
+      try {
+        await (build === 'fixed' ? fixed : released).notifyKitchen({ ...saved, lines }, { chatUrl: chatUrl(), token: chat.token });
+      } catch (err) {
+        log(`ERROR ${err.message}`);
+      }
       json(res, 201, { order: saved });
       return true;
     }
@@ -156,8 +169,8 @@ export function createShop({ basePath = '', build: defaultBuild = 'buggy' } = {}
 }
 
 /** Run the shop as its own server. */
-export function startShop({ port = 4000, host = '0.0.0.0', build = 'buggy' } = {}) {
-  const handle = createShop({ basePath: '', build });
+export function startShop({ port = 4000, host = '0.0.0.0', build = 'buggy', chat, log } = {}) {
+  const handle = createShop({ basePath: '', build, chat, log });
   const server = http.createServer((req, res) => {
     handle(req, res).then((handled) => {
       if (!handled && !res.headersSent) { res.writeHead(404); res.end('Not found'); }
@@ -171,5 +184,8 @@ export function startShop({ port = 4000, host = '0.0.0.0', build = 'buggy' } = {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 4000);
-  startShop({ port, build: process.env.SHOP_BUILD === 'fixed' ? 'fixed' : 'buggy' }).then(() => console.log(`Tapri demo shop on http://localhost:${port}`));
+  startShop({
+    port, build: process.env.SHOP_BUILD === 'fixed' ? 'fixed' : 'buggy',
+    chat: { url: process.env.CHAT_API_URL, token: process.env.CHAT_BOT_TOKEN }, log: (line) => console.log(line)
+  }).then(() => console.log(`Tapri demo shop on http://localhost:${port}`));
 }

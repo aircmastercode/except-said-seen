@@ -26,6 +26,8 @@ export function isBackgroundClick(a) {
 
 /** Imperative form, for the steps list: `Click "Place order" button`. */
 export function describeAction(a) {
+  // Something the tester said they did, where it could not be seen.
+  if (a.type === 'said') return `${a.text} (as told by the tester)`;
   if (a.type === 'request') {
     const body = a.req && a.req.body ? squash(a.req.body) : '';
     return `Send ${a.method || 'GET'} ${truncate(a.path || '/', 90)}${body ? ` with ${truncate(body, 110)}` : ''}`;
@@ -53,6 +55,7 @@ export function describeAction(a) {
 export function triggerPhrase(a) {
   if (!a) return 'the page loaded';
   if (a.type === 'request') return `you sent ${a.method || 'GET'} ${truncate(String(a.path || '/').split('?')[0], 50)}`;
+  if (a.type === 'said') return `you said "${truncate(a.text, 60)}"`;
   if (isBackgroundClick(a)) return 'you clicked an empty part of the page';
   const name = a.el ? `"${truncate(nameOf(a.el), 40)}"` : 'the page';
   switch (a.type) {
@@ -106,6 +109,7 @@ export function buildSteps(world) {
   else if (world.service) items.push({ t: world.t0, type: 'service', text: `Start with the service at ${world.service.url}`, url: world.service.url });
 
   for (const a of world.actions) {
+    if (a.type === 'said') { items.push({ t: a.t, type: 'said', text: describeAction(a), actionId: a.id, action: a }); continue; }
     if (a.type === 'request') {
       const sent = a.req || {};
       const h = sent.headers || {};

@@ -183,8 +183,8 @@ function sim(a, b) {
 // ---------------------------------------------------------------------------
 
 function prepare(world, frame) {
-  const all = world.stateAt(frame.tEval);
-  const now = all.filter((d) => d.vis);
+  let all = world.stateAt(frame.tEval);
+  let now = all.filter((d) => d.vis);
   const win = world.window(frame.tBase, frame.tEval);
   const recent = new Set();
   for (const [eid, w] of win) if (w.appearedAt !== null || w.touched) recent.add(eid);
@@ -198,8 +198,29 @@ function prepare(world, frame) {
   };
   const pointer = find(frame.pointerEid, frame.pointerDesc);
   const last = find(frame.lastEid, frame.trigger ? frame.trigger.el : null);
+  // A service may act after it has answered. What it sends before the tester moves on counts.
+  if (frame.tWire && frame.tWire > frame.tEval) {
+    const have = new Set(now.map((d) => d.eid));
+    for (const [eid, w] of world.window(frame.tBase, frame.tWire)) {
+      const d = w.desc;
+      if (!d || !d.wire || d.wire.dir === 'in') continue;
+      win.set(eid, w);
+      if (w.appearedAt !== null || w.touched) recent.add(eid);
+      if (!have.has(eid) && d.vis && w.visibleAtEnd) { now.push(d); all.push(d); have.add(eid); }
+    }
+  }
+  // A call a service made is something that happened, not something that is on show. One that
+  // was made before the action in question says nothing about that action.
+  const stale = (d) => Boolean(d.wire && d.wire.dir !== 'in' && !(win.get(d.eid) && (win.get(d.eid).appearedAt !== null || win.get(d.eid).touched)));
+  if (now.some(stale)) {
+    for (const d of now) if (stale(d)) win.delete(d.eid);
+    all = all.filter((d) => !stale(d));
+    now = now.filter((d) => !stale(d));
+  }
   const opt = { aliasOf: frame.aliasOf, pointer, last, recent };
   const S = { world, frame, all, now, win, recent, scene: makeScene(now, opt), sceneAll: makeScene(all, opt) };
+  // Until when what the service sends is looked at.
+  S.tWire = frame.tWire && frame.tWire > frame.tEval ? frame.tWire : frame.tEval;
   // What a recorded service contributes: the request this is about, the calls it set off.
   S.wire = wireOf(S);
   return S;
@@ -1713,7 +1734,7 @@ function evalTitle(e, S) {
 // ---------------------------------------------------------------------------
 
 function evalConsole(e, S) {
-  const logs = S.world.logsIn(S.world.t0 - 1, S.frame.tEval, e.level);
+  const logs = S.world.logsIn(S.world.t0 - 1, S.world.wireOnly ? S.tWire : S.frame.tEval, e.level);
   const where = S.world.wireOnly ? 'log' : 'console';
   const noun = e.level === 'warning' ? `${where} warning or error` : `${where} error`;
   const lines = logs.slice(0, 3).map((l) => `"${truncate(l.text, 110)}"${l.t ? ` (${S.frame.trigger ? when(S, l.t) : relTime(l.t - S.world.t0) + ' into the recording'})` : ''}`);
@@ -1758,7 +1779,7 @@ function matchRequests(e, reqs) {
 
 function evalNetwork(e, S) {
   const { world, frame } = S;
-  let reqs = world.netIn(frame.tBase, frame.tEval);
+  let reqs = world.netIn(frame.tBase, S.wire ? S.tWire : frame.tEval);
   // With a service in the recording, "the request" is the one the tester sent, and a name may
   // be a service it calls ("the Slack call").
   const scoped = scopeRequests(e, S, reqs, sim);
@@ -1802,6 +1823,7 @@ function evalNetwork(e, S) {
   if (e.op === 'called') {
     const n = matches.length;
     const ok = e.value ? n === e.value : n > 0;
+    if (!ok && S.wire && n < (e.value || 1)) recipe.open = true;
     return verdict(ok ? 'match' : 'mismatch', `${capitalize(what)} is sent${e.value ? ` ${e.value === 1 ? 'once' : `${e.value} times`}` : ''}`,
       n ? `Sent ${n === 1 ? 'once' : `${n} times`}: ${matches.slice(0, 2).map((m) => `${reqLabel(m)} ${reqOutcome(m)}`).join('; ')}` : `No such request was sent${after}`, {
         requests: matches.slice(0, 4), assertion: recipe
@@ -2056,6 +2078,17 @@ export function evaluate(expectation, world, frame) {
     v = verdict('unverified', expectation.understood || '', 'EXPECT hit an internal error while checking this.', { reason: 'error', error: String(err && err.stack ? err.stack.split('\n').slice(0, 3).join(' | ') : err) });
   }
   if (!v.expected) v.expected = expectation.understood || describeExpectation(expectation);
+  // Something a service has not sent yet may still be on its way (see analyze: PATIENCE_MS).
+  if (S.wire && v.status !== 'match') {
+    const A = v.assertion || {};
+    const outbound = v.element && v.element.wire && v.element.wire.dir !== 'in';
+    const positive = !expectation.negated && !expectation.not && !/^(?:absent|gone|notCalled|none|notSays|ne|notContains)$/.test(expectation.op || '');
+    const t = expectation.target;
+    const aboutSent = Boolean(t && (t.kindOf === 'toast' || /\b(?:message|reply|notification|e?mail|sms|reaction|webhook|alert)\b/.test(t.phrase || '')));
+    // Only when nothing of the kind has been sent at all: one that was sent and says something
+    // else, or went somewhere else, is judged as it stands (and judged again if another arrives).
+    if (positive && !outbound && (A.open || (v.reason === 'target-not-found' && aboutSent))) v.open = true;
+  }
 
   // What else went wrong in the same window is usually the cause.
   if (v.status === 'mismatch') {

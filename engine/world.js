@@ -40,6 +40,7 @@ export class World {
     this.navs = [];
     this.snaps = [];
     this.surfaces = new Set();   // 'screen' (a page was recorded), 'wire' (a service was)
+    this.observed = [];          // named events sent in by other systems
     this.hist = new Map(); // eid -> [{ t, d }]  (d === null means removed)
     this._stateCache = new Map();
 
@@ -89,6 +90,11 @@ export class World {
           break;
         case 'console':
           this.logs.push(e);
+          if (e.surface === 'wire') this.surfaces.add('wire');
+          break;
+        case 'obs':
+          this.observed.push(e);
+          this.surfaces.add('wire');
           break;
         case 'error':
           this.logs.push({ ...e, level: 'error', text: e.message, uncaught: true });
@@ -298,6 +304,21 @@ export class World {
 
   get startUrl() {
     return this.pages.length ? this.pages[0].url : (this.navs[0]?.url || (this.service ? this.service.url : ''));
+  }
+
+  /** Did the service do anything (a call out, a log line, an event) after this moment? */
+  wireActivityAfter(t) {
+    return this.net.some((n) => n.dir === 'out' && n.t > t) || this.logs.some((l) => l.surface === 'wire' && l.t > t) || this.observed.some((x) => x.t > t);
+  }
+
+  /** When the activity that began after `t` went quiet (the last of a run with no gap over two seconds). */
+  wireQuietAfter(t) {
+    const times = [...this.net.filter((n) => n.dir === 'out').map((n) => n.t + (n.dur || 0)), ...this.logs.filter((l) => l.surface === 'wire').map((l) => l.t), ...this.observed.map((x) => x.t)]
+      .filter((x) => x > t).sort((a, b) => a - b);
+    if (!times.length) return t;
+    let last = times[0];
+    for (const x of times.slice(1)) { if (x - last > 2000) break; last = x; }
+    return last;
   }
 
   /** Is this a recording of a service only, with no page? */

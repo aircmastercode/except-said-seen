@@ -7,6 +7,10 @@
 //   suspects(check)    for a mismatch: where the element gets its value or state, where the
 //                      wrong message comes from, where the failing request is handled, and
 //                      where an exception was thrown - each with a code excerpt
+//
+// For a backend the same questions have other answers: which handler answered the request,
+// which line puts that field in the response, where the call to another service is made, and
+// where the text or the channel it was sent came from.
 
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -82,7 +86,11 @@ export class AppMap {
     const list = this.fnByFile.get(file);
     if (!list) return null;
     let best = null;
-    for (const f of list) { if (f.line <= line) best = f; else break; }
+    for (const f of list) {
+      if (f.line > line) break;
+      // A one-line function is the function of its own line only.
+      if (!f.oneLine || f.line === line) best = f;
+    }
     return best ? best.name : null;
   }
 
@@ -225,6 +233,107 @@ export class AppMap {
     return best ? best.file : null;
   }
 
+  /** Is this file part of the product, rather than its tests? */
+  isSource(file) {
+    return !/(?:^|\/)(?:tests?|__tests__|e2e|cypress|specs?|playwright|fixtures?|mocks?|__mocks__)\//.test(file) && !/\.(?:test|spec|cy)\.[cm]?[jt]sx?$/.test(file) && !/(?:^|\/)test_[\w-]+\.py$/.test(file);
+  }
+
+  /** Lines where a string is written as a literal: '#kitchen-orders', "chat.postMessage". Cached. */
+  findLiteral(value, { anywhere = false } = {}) {
+    const v = String(value || '');
+    if (v.length < 3 || v.length > 120) return [];
+    const key = `${anywhere ? '~' : '='}${v}`;
+    if (!this._literals) this._literals = new Map();
+    if (this._literals.has(key)) return this._literals.get(key);
+    const out = [];
+    const quoted = [`'${v}'`, `"${v}"`, `\`${v}\``];
+    for (const [file, lines] of this.files) {
+      if (!this.isSource(file)) continue;
+      for (let i = 0; i < lines.length && out.length < 12; i++) {
+        const line = lines[i];
+        if (line.length > 1500 || !line.includes(v)) continue;
+        if (anywhere ? /['"`]/.test(line) : quoted.some((q) => line.includes(q))) out.push({ file, line: i + 1 });
+      }
+      if (out.length >= 12) break;
+    }
+    if (this._literals.size > 2000) this._literals.clear();
+    this._literals.set(key, out);
+    return out;
+  }
+
+  /** The route that answers a request the tester sent. */
+  handlerOf(method, urlPath) {
+    const base = String(urlPath || '').split('?')[0];
+    return this.routeFor(method, base) || this.routeFor(null, base);
+  }
+
+  /** The last line of the block a route's handler starts (bounded). */
+  blockEnd(file, line, max = 160) {
+    const lines = this.files.get(file) || [];
+    let depth = 0;
+    let started = false;
+    for (let i = line - 1; i < lines.length && i < line - 1 + max; i++) {
+      for (const ch of lines[i]) { if (ch === '{') { depth++; started = true; } else if (ch === '}') depth--; }
+      if (started && depth <= 0) return i + 1;
+    }
+    return Math.min(lines.length, line - 1 + max);
+  }
+
+  /** Lines that put a field of that name into what is returned: `total: subtotal - discount`, "total": ..., total=... */
+  keyLines(key, route) {
+    const k = String(key || '').replace(/[^\w$]/g, '');
+    if (!k || /^\d+$/.test(k)) return [];
+    const rx = new RegExp(`(?:^|[\\s{,(\\['"])${k}['"]?\\s*[:=](?!=)|\\.${k}\\s*=(?!=)|\\[['"]${k}['"]\\]\\s*=(?!=)`);
+    const out = [];
+    const scan = (file, from, to, score) => {
+      const lines = this.files.get(file) || [];
+      for (let i = Math.max(0, from - 1); i < Math.min(lines.length, to) && out.length < 8; i++) {
+        const line = lines[i];
+        if (line.length > 600 || /^\s*(?:\/\/|#|\*|\/\*)/.test(line) || !rx.test(line)) continue;
+        out.push({ file, line: i + 1, score });
+      }
+    };
+    if (route) {
+      scan(route.file, route.line, this.blockEnd(route.file, route.line), 88);              // inside the handler
+      if (!out.length) scan(route.file, 1, Infinity, 70);                                    // elsewhere in its file
+    }
+    if (!out.length) {
+      for (const file of this.files.keys()) {
+        if (!this.isSource(file) || !/\.(?:[cm]?js|ts|py|rb|go|java|kt|cs|php|rs|ex|exs)$/.test(file) || (route && file === route.file)) continue;
+        scan(file, 1, Infinity, 56);
+        if (out.length >= 4) break;
+      }
+    }
+    return out;
+  }
+
+  /** Where a call to another service is made: by the tail of its address, or by a client library. */
+  callLines(x) {
+    let p = String((x && x.url) || '');
+    try { p = new URL(p).pathname; } catch { /* a path already */ }
+    const segs = p.split('/').filter((s) => s && !/^v\d+$/i.test(s) && !/^[\d-]+$/.test(s) && !/^[0-9a-f]{12,}$/i.test(s));
+    const out = [];
+    const seen = new Set();
+    const add = (hit, score) => { const k = `${hit.file}:${hit.line}`; if (!seen.has(k)) { seen.add(k); out.push({ ...hit, score }); } };
+    const tail = segs[segs.length - 1];
+    if (tail && tail.length >= 4) {
+      // "chat.postMessage" is also written chat_postMessage and chat.postMessage( in client libraries.
+      for (const form of new Set([tail, tail.replace(/\./g, '_')])) for (const hit of this.findLiteral(form, { anywhere: true }).slice(0, 4)) add(hit, 84);
+      for (const [file, lines] of this.files) {
+        if (!this.isSource(file) || out.length >= 6) continue;
+        for (let i = 0; i < lines.length && out.length < 6; i++) {
+          if (lines[i].length < 600 && (lines[i].includes(`${tail}(`) || lines[i].includes(`${tail.replace(/\./g, '_')}(`))) add({ file, line: i + 1 }, 84);
+        }
+      }
+    }
+    // Failing that, any call recorded for the same service.
+    if (!out.length && x && x.peer) {
+      for (const o of this.rec.outbound) if (o.service && String(o.service).toLowerCase().startsWith(String(x.peer).toLowerCase()) && this.isSource(o.file)) add({ file: o.file, line: o.line }, 70);
+    }
+    // A route in this repo that answers the same path is a stand-in for the other service, not the caller.
+    return out.filter((hit) => !this.rec.routes.some((r) => r.file === hit.file && r.line === hit.line)).slice(0, 4);
+  }
+
   excerpt(file, line, before = 2, after = 2) {
     const lines = this.files.get(file);
     if (!lines) return '';
@@ -274,9 +383,14 @@ export class AppMap {
    * For a mismatch: the source lines most likely involved, best first.
    * @returns {{ suspects: object[], claims: object[] }}
    */
-  suspects(check) {
+  suspects(check, analysis) {
     const v = check.verdict;
     const e = check.expectation;
+    const exchanges = (analysis && analysis.wire && analysis.wire.exchanges) || [];
+    const exchange = (id) => exchanges.find((x) => x.id === id) || null;
+    // A mismatch about what was said points first at where the words are put together; one about
+    // whether it arrived points first at where it was sent.
+    const aboutWords = e.kind === 'text';
     const found = new Map();
     const add = (file, line, score, why) => {
       if (!file || !line || !this.files.has(file)) return;
@@ -314,7 +428,7 @@ export class AppMap {
       }
     };
     for (const d of [el, e.kind === 'exists' ? instead : null]) {
-      if (!d) continue;
+      if (!d || d.wire) continue;
       for (const m of this.mutationsFor(d, props)) {
         add(m.file, m.line, /(?:^|\/)(?:ui|utils?|helpers?|common|shared|dom|lib)\.[a-z]+$/.test(m.file) ? 48 : 90, `this line sets \`${m.prop}\` on ${labelFor(d)}`);
         follow(m.file, m.line, 78);
@@ -333,8 +447,9 @@ export class AppMap {
 
     // 3. Where the message that was actually shown comes from.
     const shown = [];
-    if (instead && instead.text) shown.push(instead.text);
-    if ((e.kind === 'exists' || e.kind === 'outcome') && el && el.text) shown.push(el.text);
+    // (What a service sent or answered is traced further down, where it is known which it was.)
+    if (instead && instead.text && !instead.wire) shown.push(instead.text);
+    if ((e.kind === 'exists' || e.kind === 'outcome') && el && el.text && !el.wire) shown.push(el.text);
     for (const text of shown) {
       for (const s of this.findString(text).slice(0, 3)) add(s.file, s.line, 85, `this is where "${text.slice(0, 60)}" is shown`);
     }
@@ -343,12 +458,46 @@ export class AppMap {
     const reqs = [...((v.related && v.related.requests) || []), ...(v.requests || [])];
     for (const r of reqs.slice(0, 3)) {
       const urlPath = r.url || '';
+      // A call the service made to something else is answered there, not in this repository.
+      if (r.dir === 'out') { this.callSuspects(r, add, aboutWords); continue; }
       const route = this.routeFor(r.method, urlPath);
       if (route) add(route.file, route.line, 52, `${r.method || 'GET'} ${urlPath.split('?')[0]} is handled here`);
       let message = null;
       try { const body = JSON.parse(r.resBody || ''); message = body && (body.error || body.message || body.detail); } catch { message = null; }
       if (typeof message === 'string') for (const s of this.findString(message).slice(0, 2)) add(s.file, s.line, 66, `the server answers ${r.status} with this message`);
-      for (const c of this.callSites(urlPath).slice(0, 2)) add(c.file, c.line, 44, 'the request is sent from here');
+      // (In a recording of the service alone, the tester sent the request, not the front end.)
+      if (!(analysis && analysis.surface === 'wire')) for (const c of this.callSites(urlPath).slice(0, 2)) add(c.file, c.line, 44, 'the request is sent from here');
+    }
+
+    // 5. A recorded service: the handler that answered, the line that sets the field, the place
+    //    the call is made, and where the words or the destination that were sent come from.
+    for (const d of [el, instead]) {
+      if (!d || !d.wire) continue;
+      const x = exchange(d.wire.x);
+      if (d.wire.dir === 'in') {
+        const route = x ? this.handlerOf(x.method, x.url) : null;
+        if (route) add(route.file, route.line, 60, `${x.method} ${String(x.url).split('?')[0]} is handled here`);
+        const key = /^(?:field|item|object|list)$/.test(d.tag || '') ? String(d.path || '').split(/[.[\]]/).filter((p) => p && !/^\d+$/.test(p)).pop() : null;
+        if (key) {
+          for (const hit of this.keyLines(key, route).slice(0, 3)) {
+            add(hit.file, hit.line, hit.score, `this line sets \`${key}\` in what is returned`);
+            follow(hit.file, hit.line, hit.score - 10);
+          }
+        }
+        // The words of an error: where they are written.
+        if (d.text && (d.wire.part === 'status' || /error|message|detail/i.test(String(d.path || '')))) {
+          for (const s of this.findString(d.text).slice(0, 2)) add(s.file, s.line, 86, `this is where "${String(d.text).slice(0, 60)}" comes from`);
+        }
+      } else {
+        if (x) this.callSuspects(x, add, aboutWords);
+        // What was sent: the text, and where it was sent to.
+        if (d.text && d.text.length >= 3 && /^(?:message|field)$/.test(d.tag || '')) {
+          const hits = this.findString(d.text).slice(0, 2);
+          for (const s of hits) { add(s.file, s.line, aboutWords ? 95 : 80, `this is where "${String(d.text).slice(0, 50)}" is put together`); follow(s.file, s.line, aboutWords ? 82 : 66); }
+          if (!hits.length) for (const hit of this.findLiteral(d.text).slice(0, 2)) add(hit.file, hit.line, aboutWords ? 95 : 80, `"${String(d.text).slice(0, 50)}" is written here`);
+        }
+        if (d.to) for (const hit of this.findLiteral(d.to).slice(0, 2)) add(hit.file, hit.line, aboutWords ? 62 : 92, `"${d.to}" is where it is sent, and it is written here`);
+      }
     }
 
     const ranked = [...found.values()].sort((a, b) => b.score - a.score || a.file.localeCompare(b.file) || a.line - b.line);
@@ -371,6 +520,21 @@ export class AppMap {
     return { suspects, claims: this.claims(kept, el) };
   }
 
+  /** For a call to another service: where it is made, and where what it was sent is written. */
+  callSuspects(x, add, aboutWords = false) {
+    const tail = (() => { try { return new URL(x.url).pathname.split('/').filter(Boolean).pop(); } catch { return String(x.url || '').split('?')[0].split('/').filter(Boolean).pop(); } })();
+    for (const hit of this.callLines(x)) add(hit.file, hit.line, hit.score, `the call to ${x.peer || 'the other service'}${tail ? ` (${tail})` : ''} is made here`);
+    // When it was refused, what was sent is the first thing to look at: a channel, an id, an amount.
+    if (!(x.soft || x.error || x.status >= 400) || !x.reqBody) return;
+    let sent = null;
+    try { sent = JSON.parse(x.reqBody); } catch { sent = null; }
+    if (!sent || typeof sent !== 'object') return;
+    for (const [k, val] of Object.entries(sent).slice(0, 12)) {
+      if (typeof val !== 'string' || val.length < 3 || val.length > 80 || val === '•••') continue;
+      for (const hit of this.findLiteral(val).slice(0, 2)) add(hit.file, hit.line, aboutWords ? 62 : 92, `\`${k}\` was sent as "${val}", which is written here`);
+    }
+  }
+
   /** What the code itself says should happen near the suspect lines: comments and constraints. */
   claims(suspects, el) {
     const out = [];
@@ -390,13 +554,20 @@ export class AppMap {
       if (def && s.line - def.line <= 12) starts.push(def.line);
       for (const start of starts) {
         const comment = [];
-        for (let i = start - 2; i >= 0 && i >= start - 5; i--) {
+        let first = start - 1;
+        for (let i = start - 2; i >= 0 && i >= start - 9; i--) {
           const m = /^\s*(?:\/\/|#|\*|\/\*+|<!--)\s?(.*?)(?:\*\/|-->)?\s*$/.exec(lines[i]);
-          if (!m || !m[1].trim()) break;
-          comment.unshift(m[1].trim());
+          if (!m) break;
+          const said = m[1].trim();
+          if (/^\s*\*\/\s*$/.test(lines[i]) || said === '/') continue;       // the end of a block comment
+          if (!said) break;
+          // "@param", "@returns": about the signature, not about what should happen.
+          if (/^@\w+/.test(said)) { comment.length = 0; continue; }
+          comment.unshift(said);
+          first = i + 1;
         }
         const text = comment.join(' ');
-        if (text.length >= 16 && !/eslint|prettier|@ts-|todo/i.test(text)) push(`"${text}"`, s.file, start - comment.length);
+        if (text.length >= 16 && !/eslint|prettier|@ts-|todo/i.test(text)) push(`"${text}"`, s.file, first);
       }
     }
     // Form constraints declared in the same file as the element.
@@ -419,7 +590,33 @@ export class AppMap {
     const bump = (s, w) => { for (const t of words(s)) if (t.length > 2 && !/^\d+$/.test(t) && !GENERIC.has(t) && !STOP.has(t)) count.set(t, (count.get(t) || 0) + w); };
     for (const e of this.rec.elements) { bump(e.attrs.testid, 3); bump(e.attrs.id, 2); bump(e.attrs.ariaLabel, 2); bump(e.attrs.placeholder, 1); bump(e.text, 2); }
     for (const [text] of this.strings) if (text.length <= 40) bump(text, 1);
+    for (const x of this.rec.routes) if (this.isSource(x.file)) bump(String(x.path).replace(/[:{}*]/g, ' '), 2);
+    for (const o of this.rec.outbound) if (this.isSource(o.file)) { bump(o.service, 3); bump(o.noun, 1); bump(o.tail, 1); }
     return [...count.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, limit).map(([w]) => w);
+  }
+
+  /** The other services this code talks to, and where. */
+  integrations() {
+    const groups = new Map();
+    for (const o of this.rec.outbound) {
+      if (!this.isSource(o.file)) continue;
+      const name = o.service || (o.base ? `${o.base}` : 'another service');
+      const key = `${name}|${o.noun}`;
+      if (!groups.has(key)) groups.set(key, { service: name, noun: o.noun, how: o.how, base: o.base, tail: o.tail, url: o.url, where: [] });
+      const g = groups.get(key);
+      if (g.where.length < 4) g.where.push({ file: o.file, line: o.line, fn: o.fn });
+    }
+    return [...groups.values()].slice(0, 24);
+  }
+
+  /** Configuration the service reads, and which of it says where another service lives. */
+  environment() {
+    const seen = new Map();
+    for (const e of this.rec.env) {
+      if (!this.isSource(e.file) || seen.has(e.name)) continue;
+      seen.set(e.name, { name: e.name, file: e.file, line: e.line, address: /(?:^|_)(?:URL|URI|HOST|ENDPOINT|BASE|WEBHOOK|ORIGIN|SERVER|ADDR|ADDRESS)(?:_|$)/.test(e.name) && !/^(?:DATABASE|DB|REDIS|MONGO|POSTGRES|MYSQL|PUBLIC|APP|BASE|SITE|FRONTEND|CLIENT|NEXT_PUBLIC)_?/.test(e.name) || undefined });
+    }
+    return [...seen.values()].slice(0, 60);
   }
 
   summary() {
@@ -433,9 +630,14 @@ export class AppMap {
       stats: {
         files: this.files.size, elements: r.elements.length, testids: r.elements.filter((e) => e.attrs.testid).length,
         routes: r.routes.length, requests: r.apiCalls.length, functions: r.functions.length, strings: this.strings.size,
-        stateChanges: r.mutations.length, assertions: r.assertions.length
+        stateChanges: r.mutations.length, assertions: r.assertions.length,
+        endpoints: r.routes.filter((x) => x.type === 'api' && this.isSource(x.file)).length,
+        handlers: r.routes.filter((x) => x.type === 'event').length,
+        integrations: this.integrations().length, env: this.environment().length, logs: r.logs.length
       },
-      routes: r.routes.slice(0, 60).map((x) => ({ type: x.type, method: x.method, path: x.path, file: x.file, line: x.line })),
+      routes: r.routes.filter((x) => this.isSource(x.file)).slice(0, 80).map((x) => ({ type: x.type, method: x.method, path: x.path, file: x.file, line: x.line, fn: x.fn || undefined })),
+      integrations: this.integrations(),
+      env: this.environment(),
       elements: r.elements.filter((e) => e.attrs.testid || e.attrs.id || e.attrs.ariaLabel).slice(0, 200).map((e) => ({
         tag: e.tag, testid: e.attrs.testid, id: e.attrs.id, label: e.attrs.ariaLabel || e.text, file: e.file, line: e.line, fn: e.fn,
         flags: Object.keys(e.flags)
@@ -463,8 +665,17 @@ function labelFor(d) {
 /** "at fn (http://host/path/file.js:12:5)" and "fn@http://host/file.js:12:5" */
 function framesOf(stack) {
   const out = [];
-  const rx = /((?:https?:\/\/|\/)[^\s()'"<>]+?\.(?:m?js|jsx|tsx?|vue|svelte)(?:\?[^\s:()]*)?):(\d+)(?::\d+)?/g;
+  const text = String(stack || '');
+  // JavaScript (browser and Node), Go, Ruby, PHP, Rust, C#: path/to/file.ext:line
+  const rx = /((?:https?:\/\/|file:\/\/|[A-Za-z]:\\|\.{0,2}\/)?[^\s()'"<>:]+?\.(?:[cm]?js|jsx|tsx?|vue|svelte|go|rb|php|rs|cs|ex|exs|kt|scala)(?:\?[^\s:()]*)?):(\d+)(?::\d+)?/g;
   let m;
-  while ((m = rx.exec(String(stack || '')))) out.push({ url: m[1], line: Number(m[2]) });
-  return out;
+  while ((m = rx.exec(text))) out.push({ url: m[1], line: Number(m[2]) });
+  // Python: File "/app/orders.py", line 42, in create
+  const py = /File "([^"]+\.py)", line (\d+)/g;
+  while ((m = py.exec(text))) out.push({ url: m[1], line: Number(m[2]) });
+  // Java and Kotlin: at com.shop.OrderService.place(OrderService.java:42)
+  const jv = /\(([\w$]+\.(?:java|kt)):(\d+)\)/g;
+  while ((m = jv.exec(text))) out.push({ url: m[1], line: Number(m[2]) });
+  // The innermost frame of the project comes first; library frames lead nowhere in this repository.
+  return out.filter((f) => !/node_modules|site-packages|\/usr\/lib|node:internal|<anonymous>|\/gems\//.test(f.url));
 }

@@ -11,7 +11,7 @@ const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.nex
 
 export const SOURCE_EXT = new Set(['.html', '.htm', '.vue', '.svelte', '.jsx', '.tsx', '.astro', '.ejs', '.hbs', '.handlebars',
   '.mustache', '.erb', '.php', '.twig', '.jinja', '.jinja2', '.j2', '.njk', '.liquid', '.cshtml', '.razor',
-  '.js', '.mjs', '.cjs', '.ts', '.py', '.rb', '.go', '.java', '.kt', '.cs']);
+  '.js', '.mjs', '.cjs', '.ts', '.py', '.rb', '.go', '.java', '.kt', '.cs', '.rs', '.ex', '.exs', '.scala']);
 const MANIFESTS = new Set(['package.json', 'requirements.txt', 'pyproject.toml', 'Gemfile', 'composer.json', 'go.mod', 'pom.xml', 'build.gradle']);
 
 const MAX_FILE = 400 * 1024;

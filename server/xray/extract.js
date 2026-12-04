@@ -7,6 +7,7 @@
 // approximation, which is acceptable: X-ray results are hints attached to verdicts, never verdicts.
 
 import path from 'node:path';
+import { serviceOf, describeCall } from '../../engine/services.js';
 
 const TEST_ATTRS = ['data-testid', 'data-test-id', 'data-test', 'data-cy', 'data-qa', 'data-e2e'];
 const MARKUP_EXT = new Set(['.html', '.htm', '.vue', '.svelte', '.jsx', '.tsx', '.astro', '.ejs', '.hbs', '.handlebars', '.mustache',
@@ -191,8 +192,14 @@ function scanLines(lines, file, ext, rec) {
       /^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(/.exec(line) ||
       /^\s*(?:public|private|protected|static|async|\s)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[\w<>[\]| ]+)?\s*\{\s*$/.exec(line);
     if (d && !KEYWORDS.has(d[1])) {
-      fn = d[1];
-      rec.functions.push({ name: d[1], file, line: no, indent: line.search(/\S/) });
+      // `const pct = (n) => n / 100;` begins and ends here: the lines after it are not inside it.
+      const oneLine = /=>/.test(line) && /[;)\]]\s*$/.test(line) && !/\{\s*$/.test(line) && (line.split('{').length === line.split('}').length);
+      if (!oneLine) fn = d[1];
+      rec.functions.push({ name: d[1], file, line: no, indent: line.search(/\S/), oneLine: oneLine || undefined });
+    } else {
+      // `return async function handle(req, res) {`, `handler: async (req, res) => {`
+      const inner = /\b(?:return|=|:|\()\s*(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(/.exec(line);
+      if (inner && !KEYWORDS.has(inner[1]) && /\{\s*$/.test(line)) { fn = inner[1]; rec.functions.push({ name: inner[1], file, line: no, indent: line.search(/\S/) }); }
     }
 
     // Test ids written anywhere (object literals, template strings, helper calls).
@@ -248,17 +255,37 @@ function scanLines(lines, file, ext, rec) {
       rec.routes.push({ type: /^\/api\b|\/api\//.test(r[3]) || verb !== 'get' ? 'api' : 'page', method: verb === 'all' ? 'ANY' : verb.toUpperCase(), path: r[3], file, line: no, fn });
     } else {
       // Hand-rolled routing: `route === '/api/orders' && req.method === 'POST'`
-      const h = /\b(?:pathname|route|path|url)\s*={2,3}\s*(['"`])(\/[^'"`]*)\1/.exec(line);
+      const verb = /={2,3}\s*['"](GET|POST|PUT|PATCH|DELETE)['"]|['"](GET|POST|PUT|PATCH|DELETE)['"]\s*={2,3}/.exec(line);
+      const method = verb ? (verb[1] || verb[2]) : null;
+      const h = /\b(?:pathname|route|path|url|uri|endpoint|reqPath|urlPath|pathName)\s*={2,3}\s*(['"`])(\/[^'"`]*)\1/.exec(line) ||
+        (method ? /\b[A-Za-z_$][\w$.]*\s*={2,3}\s*(['"`])(\/[\w\-./:{}]*)\1/.exec(line) : null) ||
+        /^\s*case\s+(['"`])(\/[\w\-./:{}]+)\1\s*:/.exec(line);
       if (h) {
-        const mm = /method\s*={2,3}\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/i.exec(line);
-        rec.routes.push({ type: /\/api\b/.test(h[2]) || mm ? 'api' : 'page', method: mm ? mm[1].toUpperCase() : 'ANY', path: h[2], file, line: no, fn });
+        rec.routes.push({ type: /\/api\b/.test(h[2]) || method || /^\s*case\b/.test(line) ? 'api' : 'page', method: method || 'ANY', path: h[2], file, line: no, fn });
       } else {
-        const hx = /\/\^((?:\\\/|[\w-])+(?:\\\/)?[^/]*?)\$?\/\.(?:exec|test)\(\s*(?:route|pathname|path|url)\b/.exec(line);
-        if (hx) rec.routes.push({ type: /api/.test(hx[1]) ? 'api' : 'page', method: 'ANY', path: hx[1].replace(/\\\//g, '/').replace(/\([^)]*\)/g, ':id'), file, line: no, fn });
+        const hx = /\/\^((?:\\\/|[\w.-])+(?:\\\/)?[^/]*?)\$?\/[a-z]*\.(?:exec|test)\(\s*([A-Za-z_$][\w$.]*)/.exec(line);
+        if (hx && (method || /^(?:route|pathname|path|url|uri|endpoint|p)$/.test(hx[2]))) {
+          rec.routes.push({ type: /api/.test(hx[1]) || method ? 'api' : 'page', method: method || 'ANY', path: hx[1].replace(/\\([/.])/g, '$1').replace(/\([^)]*\)/g, ':id'), file, line: no, fn });
+        }
       }
     }
     const rr = /<Route\b[^>]*\bpath\s*=\s*(['"])([^'"]+)\1/.exec(line);
     if (rr) rec.routes.push({ type: 'page', method: 'GET', path: rr[2].startsWith('/') ? rr[2] : '/' + rr[2], file, line: no, fn });
+    if (!r) backendRoutes(line, lines, i, file, no, fn, ext, rec);
+    outbound(line, file, no, fn, rec);
+
+    // Configuration the service reads from its environment.
+    const erx = /\bprocess\.env\.([A-Z][A-Z0-9_]{2,})|\bprocess\.env\[\s*['"]([A-Z][A-Z0-9_]{2,})['"]\s*\]|\bos\.environ(?:\.get)?[\[(]\s*['"]([A-Z][A-Z0-9_]{2,})['"]|\bos\.getenv\(\s*['"]([A-Z][A-Z0-9_]{2,})['"]|\bos\.Getenv\(\s*"([A-Z][A-Z0-9_]{2,})"|\bENV(?:\.fetch)?[\[(]\s*['"]([A-Z][A-Z0-9_]{2,})['"]|\bSystem\.getenv\(\s*"([A-Z][A-Z0-9_]{2,})"|\benv\(\s*['"]([A-Z][A-Z0-9_]{2,})['"]|\bEnvironment\.GetEnvironmentVariable\(\s*"([A-Z][A-Z0-9_]{2,})"|\bimport\.meta\.env\.([A-Z][A-Z0-9_]{2,})/g;
+    let ev;
+    while ((ev = erx.exec(line))) rec.env.push({ name: ev.slice(1).find(Boolean), file, line: no, fn });
+
+    // What the service writes to its log.
+    const lg = /\b(?:console\.(error|warn|log|info)|(?:logger|log|logging|LOG|Log|app\.logger|slog)\.(error|exception|critical|fatal|warn|warning|info|debug|Error|Errorf|Fatal|Fatalf|Printf|Println|Warn|Info|Infof)|log)\(\s*f?(['"`])((?:\\.|(?!\3)[^\\\n]){3,160})\3/.exec(line);
+    if (lg) {
+      const text = dynamic(lg[4]).replace(/\{[^}]*\}|%[sdvqf]/g, '*').replace(/\*+/g, '*');
+      const how = `${lg[1] || lg[2] || ''} ${text}`;
+      rec.logs.push({ level: /\b(?:error|exception|critical|fatal)\b|^\s*(?:ERROR|FATAL)\b/i.test(how) ? 'error' : /\bwarn/i.test(how) ? 'warn' : 'log', text, file, line: no, fn });
+    }
 
     if (!script) continue;
 
@@ -283,6 +310,106 @@ function scanLines(lines, file, ext, rec) {
   }
 }
 
+const HTTP_VERB = /^(?:get|post|put|patch|delete|head|options)$/i;
+
+/**
+ * Routes as backends in other languages and frameworks declare them, and the handlers of chat
+ * bots, which are routes too: an event, a slash command or a button is something that arrives.
+ */
+function backendRoutes(line, lines, i, file, no, fn, ext, rec) {
+  const push = (method, p, type = 'api') => rec.routes.push({ type, method: method.toUpperCase(), path: p, file, line: no, fn });
+  let m;
+  // Go: http.HandleFunc("/orders", h), mux.Handle("GET /orders", h), r.GET("/orders", h) (gin, echo, chi, fiber)
+  if (ext === '.go') {
+    if ((m = /\b\w+\.(?:HandleFunc|Handle)\(\s*"(?:(GET|POST|PUT|PATCH|DELETE) )?(\/[^"]*)"/.exec(line))) return push(m[1] || 'ANY', m[2]);
+    if ((m = /\b\w+\.(GET|POST|PUT|PATCH|DELETE|Get|Post|Put|Patch|Delete)\(\s*"(\/[^"]*)"/.exec(line))) return push(m[1], m[2]);
+  }
+  // Django: path('orders/<int:pk>/', views.order), re_path(r'^orders/$', ...)
+  if (ext === '.py' && (m = /\b(?:path|re_path|url)\(\s*r?(['"])\^?([^'"]*?)\$?\1\s*,/.exec(line)) && !/^https?:/.test(m[2])) {
+    return push('ANY', '/' + m[2].replace(/<(?:\w+:)?(\w+)>/g, ':$1').replace(/\(\?P<(\w+)>[^)]*\)/g, ':$1'));
+  }
+  // Rails: get '/orders', to: 'orders#index'; resources :orders
+  if (ext === '.rb') {
+    if ((m = /^\s*(get|post|put|patch|delete|match)\s+(['"])(\/?[^'"]+)\2/.exec(line))) return push(m[1] === 'match' ? 'ANY' : m[1], m[3].startsWith('/') ? m[3] : '/' + m[3]);
+    if ((m = /^\s*resources?\s+:(\w+)/.exec(line))) return push('ANY', '/' + m[1]);
+  }
+  // NestJS: @Get(':id') under @Controller('orders'); ASP.NET: [HttpGet("orders/{id}")], app.MapGet("/orders", ...)
+  if ((m = /@(Get|Post|Put|Patch|Delete|All)\(\s*(?:(['"`])([^'"`]*)\2)?\s*\)/.exec(line))) {
+    let base = '';
+    for (let k = i - 1; k >= 0 && k > i - 400; k--) {
+      const c = /@Controller\(\s*(?:(['"`])([^'"`]*)\1)?/.exec(lines[k]);
+      if (c) { base = c[2] || ''; break; }
+    }
+    return push(m[1] === 'All' ? 'ANY' : m[1], ('/' + [base, m[3] || ''].filter(Boolean).join('/')).replace(/\/+/g, '/'));
+  }
+  if ((m = /\[Http(Get|Post|Put|Patch|Delete)(?:\(\s*"([^"]*)"\s*\))?\]/.exec(line))) return push(m[1], '/' + (m[2] || '').replace(/^\//, ''));
+  if ((m = /\.Map(Get|Post|Put|Patch|Delete)\(\s*"(\/[^"]*)"/.exec(line))) return push(m[1], m[2]);
+  // Fastify / Hapi: fastify.route({ method: 'POST', url: '/orders' })
+  if ((m = /\b(?:url|path)\s*:\s*(['"])(\/[^'"]*)\1/.exec(line)) && /\broute\(|\bmethod\s*:/.test(lines.slice(Math.max(0, i - 3), i + 4).join(' '))) {
+    const mm = /method\s*:\s*\[?\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/i.exec(lines.slice(Math.max(0, i - 3), i + 4).join(' '));
+    return push(mm ? mm[1] : 'ANY', m[2]);
+  }
+  // Chat bots (Slack Bolt, Telegraf, discord.js and friends): what arrives is an event, a command or an action.
+  if ((m = /(?:^|[\s.@])(?:app|bot|slack|bolt|client|controller|robot)\.(command|event|action|shortcut|view|message|options|on|hears|listen)\(\s*(?:(['"`])([^'"`]{1,80})\2|(\/[^/\n]{1,60}\/[a-z]*))/.exec(line))) {
+    const kind = { command: 'COMMAND', event: 'EVENT', on: 'EVENT', action: 'ACTION', shortcut: 'SHORTCUT', view: 'VIEW', message: 'MESSAGE', hears: 'MESSAGE', listen: 'MESSAGE', options: 'OPTIONS' }[m[1]];
+    if (!(m[1] === 'on' && /^(?:error|ready|close|connect|listening|end|data|finish)$/.test(m[3] || ''))) return push(kind, m[3] || m[4], 'event');
+  }
+  return null;
+}
+
+// Client libraries of well-known services: the call says which service it is.
+const SDK_CALLS = [
+  [/\bchat[._]postMessage\(|\bchat_postMessage\(|\bchat\.postEphemeral\(|\brespond\(|\bsay\(\s*[{'"`]|\bPostMessage\(|\bslack\w*\.(?:send|post|notify)\w*\(/, 'Slack', 'message'],
+  [/\breactions[._]add\(|\breactions_add\(/, 'Slack', 'reaction'],
+  [/\bviews[._](?:open|push|update|publish)\(|\bviews_(?:open|push|update|publish)\(/, 'Slack', 'modal'],
+  [/\bstripe\.(?:charges|paymentIntents|refunds|customers|subscriptions|checkout\.sessions)\.\w+\(|\bstripe\.(?:Charge|PaymentIntent|Refund|Customer|Subscription)\.\w+\(/, 'Stripe', 'payment'],
+  [/\brazorpay\.(?:orders|payments|refunds)\.\w+\(|\bclient\.(?:order|payment|refund)\.create\(/, 'Razorpay', 'payment'],
+  [/\btwilio\w*\.messages\.create\(|\bclient\.messages\.create\(/, 'Twilio', 'SMS'],
+  [/\bsgMail\.send\(|\bsendgrid\.\w*send\w*\(|\bSendGridAPIClient\(/, 'SendGrid', 'email'],
+  [/\bresend\.emails\.send\(/, 'Resend', 'email'],
+  [/\b(?:transporter|transport|mailer|smtp)\.sendMail\(|\bsend_mail\(|\bsmtplib\.SMTP|\bActionMailer|\.deliver_(?:now|later)\b/, 'Email', 'email'],
+  [/\bsendMessage\(|\bbot\.telegram\.\w+\(|\bctx\.reply\(/, 'Telegram', 'message'],
+  [/\bopenai\.(?:chat\.completions|responses|completions)\.create\(|\bclient\.chat\.completions\.create\(/, 'OpenAI', 'completion'],
+  [/\banthropic\.messages\.create\(/, 'Anthropic', 'completion'],
+  [/\boctokit\.\w+\.\w+\(|\bgithub\.rest\.\w+\.\w+\(/, 'GitHub', 'call'],
+  [/\b(?:sns|sqs|ses|s3)\.(?:publish|sendMessage|sendEmail|putObject|send)\(|\bboto3\.client\(/, 'AWS', 'call']
+];
+const HTTP_CLIENT = /\b(?:fetch\w*|axios(?:\.\w+)?|got(?:\.\w+)?|ky(?:\.\w+)?|superagent\.\w+|requests\.(?:get|post|put|patch|delete|request)|httpx\.(?:get|post|put|patch|delete|request)|session\.(?:get|post|put|patch|delete)|aiohttp\.\w+|urllib\.request\.\w+|http\.(?:Get|Post|NewRequest|PostForm)|client\.(?:Do|Get|Post)|HttpClient\.\w+|RestTemplate\.\w+|WebClient\.\w+|Net::HTTP\.\w+|HTTParty\.\w+|Faraday\.\w+|curl_init|Http::\w+|Guzzle\w*)\s*\(/;
+
+/** Calls a service makes to something else: by client library, by URL, or by a path under a configured base URL. */
+function outbound(line, file, no, fn, rec) {
+  if (line.length > 600 || /\bnew URL\(|\bURL\(|^\s*(?:\/\/|#|\*)/.test(line)) return;
+  for (const [rx, service, noun] of SDK_CALLS) {
+    if (rx.test(line)) { rec.outbound.push({ service, noun, how: 'sdk', file, line: no, fn }); return; }
+  }
+  // A full address: https://slack.com/api/chat.postMessage
+  const full = /(['"`])(https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?::\d+)?(\/[^'"`\s]*)?)\1/i.exec(line);
+  if (full && !/^(?:localhost|127\.|example\.|www\.w3\.org|schemas?\.|json-schema\.org|fonts\.|cdn\.|unpkg\.com|github\.com\/[\w-]+\/[\w-]+$)/.test(full[3]) && !/\.(?:png|jpe?g|svg|gif|css|woff2?|ico)(?:\?|$)/.test(full[4] || '')) {
+    const known = serviceOf(full[3]);
+    if (known || HTTP_CLIENT.test(line) || /url|endpoint|base|host|api|webhook/i.test(line.slice(0, full.index))) {
+      const info = describeCall({ host: full[3], path: (full[4] || '/').replace(/\$\{[^}]*\}/g, 'x') });
+      rec.outbound.push({ service: known ? known.name : info.peer, noun: info.noun || 'call', how: 'url', url: dynamic(full[2]), file, line: no, fn });
+      return;
+    }
+  }
+  // A path under a base URL held in a variable: fetch(`${chatUrl}/chat.postMessage`), requests.post(BASE + "/charges")
+  const rel = /(?:\$\{\s*([\w.]+)\s*\}|\b([A-Za-z_][\w.]*)\s*\+\s*['"`]|f['"][^'"]*\{\s*([\w.]+)\s*\})(\/[A-Za-z0-9_./:{}$-]{2,80})/.exec(line);
+  if (rel && HTTP_CLIENT.test(line)) {
+    const base = rel[1] || rel[2] || rel[3];
+    const info = describeCall({ host: '', path: rel[4] });
+    rec.outbound.push({ service: null, noun: info.noun || 'call', how: 'base', base, tail: rel[4].replace(/\$\{[^}]*\}|\{[^}]*\}/g, '*'), file, line: no, fn });
+    return;
+  }
+  // A path of a kind that is only ever sent somewhere: post(chatUrl, '/chat.postMessage', ...)
+  const lit = /(['"`])(\/[A-Za-z0-9_./:-]{3,80})\1/.exec(line);
+  if (lit && !/={2,3}\s*['"`]\/|['"`]\s*={2,3}|\.(?:get|post|put|patch|delete|all|route|use)\(\s*['"`]\/|^\s*case\b|\.(?:exec|test)\(/i.test(line)) {
+    const info = describeCall({ host: '', path: lit[2] });
+    if (info.noun && info.noun !== 'webhook' && /\w\(/.test(line.slice(0, lit.index))) {
+      rec.outbound.push({ service: /chat\.|reactions\./.test(lit[2]) ? 'Slack-style chat' : null, noun: info.noun, how: 'path', tail: lit[2], file, line: no, fn });
+    }
+  }
+}
+
 function detectStack(files) {
   const stack = new Set();
   const dep = (name, label) => { if (name) stack.add(label); };
@@ -297,13 +424,28 @@ function detectStack(files) {
       dep(deps.koa, 'Koa'); dep(deps.hono, 'Hono'); dep(deps['solid-js'], 'Solid'); dep(deps.astro, 'Astro'); dep(deps.vite, 'Vite');
       dep(deps['@playwright/test'], 'Playwright'); dep(deps.cypress, 'Cypress'); dep(deps.jest, 'Jest'); dep(deps.vitest, 'Vitest');
       dep(deps.tailwindcss, 'Tailwind'); dep(deps.typescript, 'TypeScript'); dep(deps['react-router-dom'] || deps['react-router'], 'React Router');
+      dep(deps['@nestjs/core'], 'NestJS'); dep(deps['@slack/bolt'], 'Slack Bolt'); dep(deps['@slack/web-api'], 'Slack Web API'); dep(deps.telegraf, 'Telegraf');
+      dep(deps['discord.js'], 'discord.js'); dep(deps.stripe, 'Stripe'); dep(deps.twilio, 'Twilio'); dep(deps['@sendgrid/mail'], 'SendGrid');
+      dep(deps.nodemailer, 'Nodemailer'); dep(deps.prisma || deps['@prisma/client'], 'Prisma'); dep(deps.mongoose, 'Mongoose'); dep(deps.bullmq || deps.bull, 'BullMQ');
+      dep(deps['@hapi/hapi'], 'Hapi'); dep(deps.graphql || deps['@apollo/server'], 'GraphQL');
     } else if (base === 'requirements.txt' || base === 'pyproject.toml') {
       if (/\bflask\b/i.test(f.content)) stack.add('Flask');
       if (/\bdjango\b/i.test(f.content)) stack.add('Django');
       if (/\bfastapi\b/i.test(f.content)) stack.add('FastAPI');
+      if (/\bslack[-_]bolt\b/i.test(f.content)) stack.add('Slack Bolt');
+      if (/\bslack[-_]sdk\b/i.test(f.content)) stack.add('Slack SDK');
+      if (/\bcelery\b/i.test(f.content)) stack.add('Celery');
+      if (/\bstripe\b/i.test(f.content)) stack.add('Stripe');
     } else if (base === 'Gemfile' && /\brails\b/.test(f.content)) stack.add('Rails');
     else if (base === 'composer.json' && /laravel/.test(f.content)) stack.add('Laravel');
-    else if (base === 'go.mod') stack.add('Go');
+    else if (base === 'go.mod') {
+      stack.add('Go');
+      if (/gin-gonic\/gin/.test(f.content)) stack.add('Gin');
+      if (/labstack\/echo/.test(f.content)) stack.add('Echo');
+      if (/go-chi\/chi/.test(f.content)) stack.add('chi');
+      if (/gofiber\/fiber/.test(f.content)) stack.add('Fiber');
+      if (/slack-go\/slack/.test(f.content)) stack.add('slack-go');
+    }
     else if (base === 'pom.xml' || base === 'build.gradle') { if (/spring/i.test(f.content)) stack.add('Spring'); }
   }
   if (!stack.size) {
@@ -339,7 +481,8 @@ function fileRoutes(files, routes) {
 export function extract(files) {
   const rec = {
     elements: [], looseTestids: [], idents: [], strings: [], functions: [], mutations: [], selectorVars: [], refs: [],
-    apiCalls: [], routes: [], assertions: [], bindings: new Map(), stack: detectStack(files)
+    apiCalls: [], routes: [], assertions: [], bindings: new Map(), stack: detectStack(files),
+    outbound: [], env: [], logs: []
   };
   for (const f of files) {
     const ext = path.posix.extname(f.path).toLowerCase();

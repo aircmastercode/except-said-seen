@@ -28,7 +28,7 @@ export function wireOf(S) {
   let x = null;
   if (frame.trigger && frame.trigger.type === 'request') x = inbound.find((n) => n.id === frame.trigger.id) || null;
   else if (inbound.length) x = inbound[inbound.length - 1];
-  const calls = world.net.filter((n) => n.dir === 'out' && n.t > frame.tBase && n.t <= frame.tEval);
+  const calls = world.net.filter((n) => n.dir === 'out' && n.t > frame.tBase && n.t <= (S.tWire ?? frame.tEval));
   return { only: world.wireOnly, x, calls, root: S.now.find((d) => d.eid === '~in:$') || null, waiting: Boolean(frame.trigger && frame.trigger.type === 'request' && !x) };
 }
 
@@ -349,7 +349,7 @@ export function kindOnWire(e, S, K) {
     }
     if (other) return K.verdict('mismatch', expected, `${capitalize(labelOf(other))}${to(other)} says ${quoteOf(other)}${other.failed ? `, and was not delivered (${other.failed})` : ''}`, { element: K.evidenceOf(other), instead: K.evidenceOf(other), assertion: { ...recipe, el: other, present: true } });
     const made = w.calls.slice(0, 3).map((n) => wireLabel(n));
-    return K.verdict('mismatch', expected, `No message was sent${made.length ? `. Calls that were made: ${joinList(made)}` : w.x ? ` after ${wireLabel(w.x)}` : ''}`, { requests: w.calls.slice(0, 4), assertion: { ...recipe, present: true } });
+    return K.verdict('mismatch', expected, `No message was sent${made.length ? `. Calls that were made: ${joinList(made)}` : w.x ? ` after ${wireLabel(w.x)}` : ''}`, { requests: w.calls.slice(0, 4), assertion: { ...recipe, present: true, open: true } });
   }
 
   const expected = `No message${saying}${dest} is sent`;
@@ -409,7 +409,7 @@ export function sentOnWire(e, S, K) {
   }
   const made = w.calls.slice(0, 3).map((n) => wireLabel(n));
   if (present) {
-    return K.verdict('mismatch', expected, `Nothing answering to ${K.targetWords(t)} was sent${made.length ? `. Calls that were made: ${joinList(made)}` : w.x ? ` after ${wireLabel(w.x)}` : ''}`, { requests: w.calls.slice(0, 4), assertion: { type: 'sent', present: true } });
+    return K.verdict('mismatch', expected, `Nothing answering to ${K.targetWords(t)} was sent${made.length ? `. Calls that were made: ${joinList(made)}` : w.x ? ` after ${wireLabel(w.x)}` : ''}`, { requests: w.calls.slice(0, 4), assertion: { type: 'sent', present: true, open: true } });
   }
   return K.verdict('match', expected, made.length ? `Nothing like that was sent. Calls that were made: ${joinList(made)}` : 'Nothing was sent', { assertion: { type: 'sent', present: false } });
 }
@@ -537,14 +537,14 @@ export function evalFormat(e, S, K) {
 
 /** "The log should say user created", "nothing about the password should be logged". */
 export function evalLogText(e, S, K) {
-  const logs = S.world.logs.filter((l) => l.t <= S.frame.tEval);
+  const logs = S.world.logs.filter((l) => l.t <= (S.tWire ?? S.frame.tEval));
   // "The log should say order placed now": with or without the last word, which may only be an adverb.
   const says = (l) => K.compareString(`${l.text || ''}`, 'contains', e.text, e.quoted).ok || Boolean(e.textAlt && K.compareString(`${l.text || ''}`, 'contains', e.textAlt, false).ok);
   const hit = logs.filter(says).pop();
   const where = S.world.wireOnly ? 'The log' : 'The console';
   const expected = `${where} ${e.op === 'says' ? 'says' : 'does not say'} "${truncate(e.text, 80)}"`;
   const seen = hit ? `${where} has "${truncate(hit.text, 120)}"` : logs.length ? `No line says that. ${logs.length} line${logs.length === 1 ? ' was' : 's were'} written; the last is "${truncate(logs[logs.length - 1].text, 100)}"` : 'Nothing was logged';
-  return K.verdict(Boolean(hit) === (e.op === 'says') ? 'match' : 'mismatch', expected, seen, { logs: hit ? [hit] : logs.slice(-4), assertion: { type: 'console', text: e.text, none: e.op !== 'says' } });
+  return K.verdict(Boolean(hit) === (e.op === 'says') ? 'match' : 'mismatch', expected, seen, { logs: hit ? [hit] : logs.slice(-4), assertion: { type: 'console', text: e.text, none: e.op !== 'says', open: !hit && e.op === 'says' ? true : undefined } });
 }
 
 /** What happened because of a request, in words: the calls it set off and what was logged. */

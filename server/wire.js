@@ -246,20 +246,21 @@ export function createWire({ hub, config, log = () => {} }) {
   // ---- outbound: a call the service makes to something else -----------------
 
   async function relay(req, res, m) {
-    if (!allowed(req)) {
-      sendJSON(res, 403, { error: config.hosted ? 'The relay is switched off on this hosted copy. Run EXPECT on your own machine.' : 'The relay only accepts traffic from this machine and its private network.' });
-      req.resume();
-      return;
-    }
     const label = m[1] || '';
     const host = m[3];
     const bare = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
     const scheme = m[2] || (LOOPBACK_HOST.test(bare) || /^[\d.]+$/.test(bare) || /:\d+$/.test(host) ? 'http' : 'https');
     let url;
     try { url = new URL(`${scheme}://${host}${m[4] || '/'}${m[5] || ''}`); } catch { sendJSON(res, 400, { error: `"${host}" is not a host EXPECT can call` }); req.resume(); return; }
-    // Never a way back into EXPECT itself, except for the demo service it hosts.
+    // Never a way back into EXPECT itself, except for the stand-in chat service its demo uses.
     const own = LOOPBACK_HOST.test(url.hostname) && [config.port, config.proxyPort].includes(Number(url.port || 80));
-    if (own && !/^\/(?:demo-chat|shop)\//.test(url.pathname)) { sendJSON(res, 400, { error: 'That address is EXPECT itself.' }); req.resume(); return; }
+    const demoChat = own && /^\/demo-chat\//.test(url.pathname);
+    if (own && !demoChat) { sendJSON(res, 400, { error: 'That address is EXPECT itself.' }); req.resume(); return; }
+    if (!demoChat && !allowed(req)) {
+      sendJSON(res, 403, { error: config.hosted ? 'The relay is switched off on this hosted copy. Run EXPECT on your own machine.' : 'The relay only accepts traffic from this machine and its private network.' });
+      req.resume();
+      return;
+    }
 
     const s = hub.active;
     const headers = forwardHeaders(req, url.host);
@@ -301,26 +302,38 @@ export function createWire({ hub, config, log = () => {} }) {
 
   // ---- logs and other observations ----------------------------------------------
 
-  function logs(req, res) {
-    const source = new URL(req.url, 'http://x').searchParams.get('source') || 'server';
-    let rest = '';
+  /** A reader of log lines from one source: keeps a stack trace with the error above it. */
+  function lineReader(source) {
     let last = null;
-    let count = 0;
-    const take = (line) => {
+    return (line) => {
       const s = hub.active;
-      if (!s || !line.trim()) return;
-      const clean = line.replace(/\u001b\[[0-9;]*m/g, '').replace(/\r$/, '');
+      if (!s || !String(line).trim()) return false;
+      const clean = String(line).replace(/\u001b\[[0-9;]*m/g, '').replace(/\r$/, '');
       // The lines of a stack trace belong to the error above them.
       if (last && last.level === 'error' && /^\s+(?:at |File "|\.\.\.|\^|~)|^\s{2,}\S/.test(clean) && Date.now() - last.wall < 400) {
         last.event.stack = `${last.event.stack || last.event.text}\n${clean}`.slice(0, 4000);
-        return;
+        return false;
       }
       const { level, text } = levelOf(clean);
       const event = { k: 'console', t: now(s), level, text: text.slice(0, 2000), source, surface: 'wire' };
       last = { level, event, wall: Date.now() };
-      count += 1;
       emit(s, [event]);
+      return true;
     };
+  }
+  const readers = new Map();
+  /** A log line from a service running inside this process (the demo shop). */
+  function logLine(text, source = 'server') {
+    if (!readers.has(source)) readers.set(source, lineReader(source));
+    for (const line of String(text).split('\n')) readers.get(source)(line);
+  }
+
+  function logs(req, res) {
+    const source = new URL(req.url, 'http://x').searchParams.get('source') || 'server';
+    let rest = '';
+    let count = 0;
+    const read = lineReader(source);
+    const take = (line) => { if (read(line)) count += 1; };
     req.setEncoding('utf8');
     req.on('data', (chunk) => {
       rest += chunk;
@@ -397,7 +410,7 @@ export function createWire({ hub, config, log = () => {} }) {
     if (hub.active) throw Object.assign(new Error('Stop the recording that is running before starting a re-run'), { status: 409 });
     const a = hub.analysis(sourceId);
     const target = { ...source.target, rerunOf: sourceId };
-    if (build) { target.build = build; }
+    if (build) { target.build = build; if (target.demo) target.label = build === 'fixed' ? 'Tapri orders API, fixed build v1.4.3' : 'Tapri orders API'; }
     const s = hub.create({ target, name: (name || `Re-run: ${a.title}`).slice(0, 118) });
     hub.addEvents(s.id, { events: [{ k: 'page', surface: 'wire', t: s.startedAt, url: target.url, title: target.label }] });
     const say = (step) => {
@@ -412,6 +425,8 @@ export function createWire({ hub, config, log = () => {} }) {
         if (hub.activeId !== s.id) break;                     // stopped from the studio
         const raw = rawRequest(sourceId, step.actionId);
         const init = { method: step.request.method, headers: {}, redirect: 'manual' };
+        // The demo shop serves the build its visitor chose; a re-run "after the fix" chooses the fixed one.
+        const pick = build && source.target.demo ? `tapri_build=${build === 'fixed' ? 'fixed' : 'buggy'}` : '';
         if (raw) {
           for (const [k, v] of Object.entries(raw.headers)) if (!HOP_BY_HOP.has(k) && k !== 'content-length' && k !== 'accept-encoding') init.headers[k] = v;
           if (raw.body && raw.body.length && !/^(?:GET|HEAD)$/.test(init.method)) init.body = raw.body;
@@ -428,6 +443,7 @@ export function createWire({ hub, config, log = () => {} }) {
             if (type) init.headers['content-type'] = type;
           }
         }
+        if (pick) init.headers.cookie = [init.headers.cookie, pick].filter(Boolean).join('; ');
         const st = stateOf(s);
         const before = st.seq;
         try {
@@ -456,6 +472,7 @@ export function createWire({ hub, config, log = () => {} }) {
   return {
     handle,
     replay,
+    logLine,
     /** The proxy port and app.localhost, while a service is being recorded: same paths, recorded. */
     async gateway(req, res) {
       const s = recordingService();

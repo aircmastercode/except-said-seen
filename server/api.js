@@ -167,7 +167,7 @@ export async function handleApi(req, res, ctx) {
   if ((r = /^\/api\/sessions\/([\w-]+)\/rerun$/.exec(p)) && m === 'POST') {
     const body = await readJSON(req);
     if (!hub.get(r[1])) { sendJSON(res, 404, { error: 'No such recording' }); return true; }
-    const s = await ctx.wire.replay(r[1], { name: typeof body.name === 'string' ? body.name : undefined });
+    const s = await ctx.wire.replay(r[1], { name: typeof body.name === 'string' ? body.name : undefined, build: body.build === 'fixed' ? 'fixed' : undefined });
     sendJSON(res, 201, { id: s.id, note: s.rerunNote });
     return true;
   }
